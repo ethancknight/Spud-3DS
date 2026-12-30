@@ -7,7 +7,7 @@ Nothing from Brotato is stored in this tool.
 
 PLACEHOLDER
 
-## HOME Menu shortcut
+## CIA SHORTCUT
 
 `shortcut/spud.cia` puts Spud on the HOME Menu. Install it once with FBI. It
 holds no part of the game: it asks Luma3DS to open `/3ds/spud/spud.3dsx` on the
