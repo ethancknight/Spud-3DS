@@ -4,53 +4,28 @@ Turns a decompiled copy of **your own** Brotato into data for a 3DS program.
 Nothing from Brotato is stored in this tool. The `output` folder does hold data
 from your copy, so keep that folder to yourself.
 
-## Make the 3DS version
+## INSTALLATION
 
-1. Open the devkitPro MSYS2 terminal.
-2. `cd /c/devkitPro/Projects/brotato-converter`
-3. `bash build.sh`
-4. Copy the `3ds` folder from `output/sdcard` to the root of your SD card.
-5. Start **Spud** from the Homebrew Launcher, or from the HOME Menu with the
-   shortcut below.
+Required software: 
+- GDRE Tools (Godot Reverse Engineering)
 
-If it says Python is missing, run `pacman -S --needed python` first.
+Installation: 
+- Use GDRE Tools to decompile your steam installation
+of brotato. After exporting, it will give you a folder 
+literally titled "brotato" with all of brotatos assets 
+and data. Do not modify this folder. 
+- Run the installer from the releases page. Point it 
+to your decompiled brotato folder. 
+- The installer will output a folder titled "3ds". The 
+contents go in your "3ds" folder on your 3ds SD card. 
+- Install the .cia shortcut from the releases page. This 
+is a shortcut only, it will only work once the contents of 
+the "3ds" folder have been put on the SD card. 
+- Launch the game from the home menu. It installs 
+itself as "Spud"
 
-`../brotato-full` is read and never changed. The 3DS program (`spud.3dsx`) holds
-no Brotato content. All of it is in `data.pak`, made from your copy.
-
-To change zoom, shop odds, volume and so on, edit `settings.ini` and
-run `bash build.sh` again.
-
-The music comes from your copy too and takes about 45 MB on the SD card.
-`music_volume = 0` in `settings.ini` leaves it out.
-
-`sharp.pak` (about 12 MB) is the art for high resolution.
-
-## The Windows program
-
-`SpudBuilder.exe` does the same without devkitPro or Python. Choose your
-decompiled Brotato folder and a place for the 3DS files, then press Build. The
-place can be your SD card. It holds nothing from Brotato, but the files it makes
-do, so keep those to yourself.
-
-GitHub makes the exe after every push, following `.github/workflows/builder.yml`:
-it compiles `spud.3dsx`, runs the self-checks, packs `builder.py` into one file
-and tries it. The newest one is on the repository's Releases page,
-together with `spud.cia`, the shortcut below. A red X on the
-Actions page means that push failed, and the last working exe stays up.
-
-Windows may warn about an unknown publisher, because the exe isn't signed. To
-change zoom, shop odds and so on, put a copy of `settings.ini` next to the exe.
-
-## HOME Menu shortcut
-
-`shortcut/spud.cia` puts Spud on the HOME Menu. Install it once with FBI. It
-holds no part of the game: it asks Luma3DS to open `/3ds/spud/spud.3dsx` on the
-SD card. New versions of the game don't need a new shortcut, as long as that
-file keeps its name and place.
-
-It needs the Homebrew Launcher on the HOME Menu, because Luma3DS opens homebrew
-in its place. The files next to it are its source and `build.py`, which made it.
+- Updates require re-building the game again with newly 
+released exe files.
 
 ## Options
 
@@ -85,9 +60,6 @@ The game saves by itself at the start of each wave and when a crate, level-up or
 shop opens. Leaving in the middle of a wave means playing that wave again. There
 is one saved run, and a new run replaces it. It's gone once you die or win.
 
-Finish your run before you run `build.sh` with new settings or a new version: a
-saved run only opens with the `data.pak` it was made with. Your best results stay.
-
 ## What isn't in
 
 - The paid DLC content
@@ -95,29 +67,7 @@ saved run only opens with the `data.pak` it was made with. Your best results sta
 - Unlocking things: everything is open from the start
 
 Numbers come from your files, including hit sizes, attack timing and the size of
-explosions. Rules that aren't in the files as data (how long a hit protects you,
-how hard knockback pushes and so on) follow the in-game codex and the public
-wiki, or are my own picks. Those are in `settings.ini`.
-
-## Comparing with the PC game
-
-`bash build.sh` also writes two files to `output`:
-
-- `compare.html`: open it in a browser, pick a wave and Danger level, and hold it
-  next to the PC game. It lists enemy health, prices, rarity chances, weapon
-  speeds and more, with the same formulas as the 3DS version
-- `unused.txt`: settings in your files that the 3DS version doesn't use. If the
-  PC game gets an update, look here first
-
-## Just the report
-
-`bash check.sh` writes:
-
-- `output/report.txt`: what was found, and what needs 3DS code
-- `output/gamedata.json`: all the stats, items, enemies and waves
-
-DLC files ship with the base game even if you don't own the DLC, so they are
-left out unless you ask for one you own: `bash check.sh --dlc abyssal_terrors`
+explosions.
 
 ## Files
 
