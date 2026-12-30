@@ -1,0 +1,606 @@
+/* Menus: the shop, level-ups, crates, and the panels around the fight. */
+#include "view.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "gfx.h"
+
+static const Color WHITE = {255, 255, 255, 255}, INK = {18, 16, 22, 255}, SOFT = {190, 184, 200, 255};
+static const Color GREEN = {118, 255, 118, 255}, RED = {255, 100, 100, 255}, GOLD = {255, 214, 84, 255};
+static const Color PANEL = {38, 34, 46, 255}, DIM = {110, 104, 122, 255};
+/* common, blue, purple, red */
+static const Color TIERS[4] = {{200, 200, 206, 255}, {104, 172, 255, 255}, {190, 122, 255, 255}, {255, 92, 92, 255}};
+static const Color CARDS[4] = {{52, 48, 60, 255}, {34, 52, 82, 255}, {56, 38, 84, 255}, {82, 34, 40, 255}};
+static const char *const TIER_NAMES[4] = {"Tier 1", "Tier 2", "Tier 3", "Tier 4"};
+
+static void frame(Box b, Color fill, bool chosen) {
+    if (chosen) gfx_rect(b.x - 2, b.y - 2, b.w + 4, b.h + 4, GOLD);
+    gfx_rect(b.x, b.y, b.w, b.h, fill);
+}
+
+static void picture(const Pack *p, int sprite, float x, float y, float size) {
+    gfx_sprite(&p->sprites[sprite], x, y, size, size, 0, WHITE);
+}
+
+static void money(const Pack *p, float x, float y, int amount, bool enough) {
+    char text[16];
+    Color tint = {p->material_color[0], p->material_color[1], p->material_color[2], 255};
+    gfx_sprite(&p->sprites[p->spr_material_icon], x, y + 7, 0.75f, 0.75f, 0, tint);
+    snprintf(text, sizeof text, "%d", amount);
+    gfx_text(x + 10, y, 0.45f, LEFT, enough ? WHITE : RED, text);
+}
+
+/* What some characters pay with: Max HP instead of materials. */
+static void cost(const Run *run, float x, float y, int amount) {
+    char text[16];
+    if (run->stats[HP_SHOP] <= 0) { money(run->pack, x, y, amount, run_affords(run, amount)); return; }
+    snprintf(text, sizeof text, "%d HP", amount);
+    gfx_text(x - 6, y, 0.45f, LEFT, run_affords(run, amount) ? GREEN : RED, text);
+}
+
+static int choice_icon(const Pack *p, const Character *c, int choice) { return c->picks_items ? p->items[choice].icon : p->weapons[choice].icon; }
+
+/* Makes a menu picture fit its box. */
+static float fit(Box b) { return fminf(1.1f, fminf(b.w, b.h) / 36); }
+
+/* ---- words ----------------------------------------------------------------- */
+
+static void bonus_line(const Pack *p, const Bonus *b, float x, float y, float size) {
+    char text[64];
+    const char *name = p->stat_names[b->stat];
+    bool percent = name[0] == '%';          /* "% Speed" reads better as "+3% Speed" */
+    snprintf(text, sizeof text, percent ? "%+d%s" : "%+d %s", (int)b->amount, name);
+    gfx_text(x, y, size, LEFT, b->amount >= 0 ? GREEN : RED, text);
+}
+
+/* Plain stat changes, then everything else in the game's own words. */
+static float perk_lines(const Pack *p, const Perks *k, const char *reload, float x, float y, float size) {
+    float step = size * 31;
+    for (int i = 0; i < k->bonus_count; i++)
+        if (k->bonuses[i].when == ALWAYS && k->bonuses[i].stat < LEVELS) { bonus_line(p, &k->bonuses[i], x, y, size); y += step; }
+    for (int i = 0; i < k->note_count; i++, y += step) {
+        const Note *n = &p->notes[k->first_note + i];
+        /* The reload time depends on your stats, so its place in the text is still open. */
+        const char *text = n->text, *open = strstr(text, "{0}");
+        char filled[NOTE_LENGTH + 16];
+        if (open) { snprintf(filled, sizeof filled, "%.*s%s%s", (int)(open - text), text, reload, open + 3); text = filled; }
+        gfx_text(x, y, size - 0.03f, LEFT, n->mood > 0 ? GREEN : n->mood < 0 ? RED : WHITE, text);
+    }
+    return y;
+}
+
+static float item_details(const Pack *p, const Item *item, float x, float y) { return perk_lines(p, &item->perks, "", x, y, 0.45f); }
+
+static float line_step = 14;
+static float fact(float x, float y, const char *name, const char *value, Color color) {
+    gfx_text(x, y, 0.44f, LEFT, SOFT, name);
+    gfx_text(x + 76, y, 0.44f, LEFT, color, value);
+    return y + line_step;
+}
+
+static float weapon_details(const Run *run, const Weapon *w, float x, float y) {
+    const Pack *p = run->pack;
+    /* Weapons with a lot to say get their lines closer together, to stay above the one at the bottom. */
+    int notes = w->perks.note_count, facts = 4 + w->scaling_count + (w->knockback > 0) + (w->piercing > 0) + (w->bounce > 0) + (w->lifesteal > 0) + (w->set_count > 0);
+    for (int i = 0; i < w->perks.bonus_count; i++) notes += w->perks.bonuses[i].when == ALWAYS && w->perks.bonuses[i].stat < LEVELS;
+    line_step = fminf(14, (163 - 13 * (float)notes) / (float)facts);
+    char text[96];
+    int damage = run_weapon_damage(run, w), shots = run_weapon_shots(run, w);
+    snprintf(text, sizeof text, !w->melee && shots > 1 ? "%d x%d" : "%d", damage, shots);
+    y = fact(x, y, "Damage", text, damage > (int)w->damage ? GREEN : damage < (int)w->damage ? RED : WHITE);
+    for (int i = 0; i < w->scaling_count; i++) {
+        const char *stat = p->stat_names[w->scaling[i].stat];
+        snprintf(text, sizeof text, "%d%% %s", (int)roundf(w->scaling[i].amount * 100), stat + strspn(stat, "% "));
+        y = fact(x, y, i ? "" : "Grows with", text, SOFT);
+    }
+    snprintf(text, sizeof text, "x%.4g (%d%% chance)", (double)w->crit_damage, (int)roundf(run_weapon_crit(run, w) * 100));
+    y = fact(x, y, "Critical", text, WHITE);
+    snprintf(text, sizeof text, "%.2fs", (double)run_weapon_seconds(run, w));
+    y = fact(x, y, "Cooldown", text, WHITE);
+    snprintf(text, sizeof text, "%d (%s)", (int)run_weapon_range(run, w), w->melee ? "melee" : "ranged");
+    y = fact(x, y, "Range", text, WHITE);
+    if (w->knockback > 0) { snprintf(text, sizeof text, "%d", (int)w->knockback); y = fact(x, y, "Knockback", text, WHITE); }
+    if (w->piercing > 0) { snprintf(text, sizeof text, "%d", (int)w->piercing); y = fact(x, y, "Piercing", text, WHITE); }
+    if (w->bounce > 0) { snprintf(text, sizeof text, "%d", (int)w->bounce); y = fact(x, y, "Bounces", text, WHITE); }
+    if (w->lifesteal > 0) { snprintf(text, sizeof text, "%d%%", (int)roundf(w->lifesteal * 100)); y = fact(x, y, "Life steal", text, WHITE); }
+    text[0] = 0;
+    for (int i = 0; i < w->set_count; i++) {
+        size_t used = strlen(text);
+        snprintf(text + used, sizeof text - used, "%s%s", i ? ", " : "", p->sets[w->sets[i]].name);
+    }
+    if (w->set_count) y = fact(x, y, "Class", text, GOLD);
+    snprintf(text, sizeof text, "%.2fs", (double)run_reload_seconds(run, w));
+    y = perk_lines(p, &w->perks, text, x, y + 2, 0.42f);
+    return y;
+}
+
+static void heading(const Pack *p, int icon, const char *name, int tier, float x, float y) {
+    picture(p, icon, x + 18, y + 18, 1);
+    gfx_text(x + 40, y + 2, 0.58f, LEFT, tier < 0 ? WHITE : TIERS[tier], name);
+    if (tier >= 0) gfx_text(x + 40, y + 20, 0.42f, LEFT, SOFT, TIER_NAMES[tier]);
+}
+
+static void stats_panel(const Run *run, float x, float y, float step) {
+    char text[16];
+    snprintf(text, sizeof text, "%d", run->level);
+    gfx_text(x, y, 0.44f, LEFT, GOLD, "Level");
+    gfx_text(x + 134, y, 0.44f, RIGHT, GOLD, text);
+    for (int i = 0; i < LEVELS; i++) {
+        int value = i == MAX_HP ? run_max_hp(run) : (int)run->stats[i];
+        y += step;
+        snprintf(text, sizeof text, "%d", value);
+        gfx_text(x, y, 0.42f, LEFT, SOFT, run->pack->stat_names[i]);
+        gfx_text(x + 134, y, 0.42f, RIGHT, value > 0 ? GREEN : value < 0 ? RED : WHITE, text);
+    }
+}
+
+/* ---- top screen --------------------------------------------------------------- */
+
+static void banner(const char *title, Color color, const char *line, const char *hint) {
+    gfx_rect(0, 78, TOP_W, 92, (Color){18, 16, 22, 215});
+    gfx_text(TOP_W / 2, 84, 1.0f, CENTER, color, title);
+    gfx_text(TOP_W / 2, 118, 0.55f, CENTER, WHITE, line);
+    gfx_text(TOP_W / 2, 144, 0.5f, CENTER, SOFT, hint);
+}
+
+static void menu_top(const App *app) {
+    gfx_rect(0, 0, TOP_W, SCREEN_H, INK);
+    gfx_rect(4, 4, 146, 232, PANEL);
+    gfx_rect(154, 4, 242, 232, PANEL);
+    stats_panel(&app->run, 10, 6, 13.4f);
+}
+
+static void hint(const char *text) { gfx_text(162, 220, 0.42f, LEFT, GOLD, text); }
+
+static void next_wave_top(const Run *run, float x) {
+    const Pack *p = run->pack;
+    int wave = run_next_wave(run), after = wave - p->wave_count, usual = run_usual_wave(run, wave), special = run_special(run, wave);
+    int kinds[4], elites = run_elites(run, wave, kinds, 4);
+    char text[96];
+    float y = 54;
+    snprintf(text, sizeof text, "On to wave %d", wave);
+    gfx_text(x, 12, 0.6f, LEFT, WHITE, text);
+    snprintf(text, sizeof text, "%d seconds", (int)run_wave_seconds(run, wave));
+    gfx_text(x, 36, 0.46f, LEFT, SOFT, text);
+    if (after == 0 || (after > 0 && after % 10 == 0)) {
+        gfx_text(x, y, 0.5f, LEFT, RED, after > 0 || p->dangers[run->danger].two_bosses ? "Two bosses are waiting!" : "The boss is waiting!");
+        y += 18;
+    }
+    if (special >= 0 && run->horde[special] && after < 0) { gfx_text(x, y, 0.5f, LEFT, RED, "A horde is coming!"); y += 18; }
+    for (int i = 0; i < elites; i++, y += 18) {
+        snprintf(text, sizeof text, "Elite: %s", p->kinds[kinds[i]].name);
+        gfx_text(x, y, 0.5f, LEFT, RED, text);
+    }
+    if (run->fog >> usual & 1) { gfx_text(x, y, 0.48f, LEFT, GOLD, "Fog hides most of the map"); y += 18; }
+    if (run->hail >> usual & 1) { gfx_text(x, y, 0.48f, LEFT, GOLD, "Shots fly across the map"); y += 18; }
+    if (after > 0) {
+        float e = run_endless(run, wave);
+        snprintf(text, sizeof text, "Enemies: +%d%% health, +%d%% damage", (int)(225 * e), (int)(100 * e));
+        gfx_text(x, y, 0.44f, LEFT, SOFT, text);
+    }
+}
+
+static void shop_top(const App *app) {
+    const Run *run = &app->run;
+    const Pack *p = app->pack;
+    const float x = 162;
+    char text[96];
+    menu_top(app);
+    int at = app->cursor;
+    if (at < ON_WEAPON) {
+        const Offer *o = &run->offers[at];
+        if (o->index < 0 || o->sold) { gfx_text(x, 12, 0.5f, LEFT, DIM, o->sold ? "Sold" : "Nothing here"); return; }
+        if (o->weapon) {
+            const Weapon *w = &p->weapons[o->index];
+            heading(p, w->icon, w->name, w->tier, x, 8);
+            weapon_details(run, w, x, 50);
+        } else {
+            const Item *item = &p->items[o->index];
+            heading(p, item->icon, item->name, item->tier, x, 8);
+            float y = item_details(p, item, x, 50);
+            if (item->most > 0) { snprintf(text, sizeof text, "You have %d (max %d)", run->owned[o->index], item->most); gfx_text(x, y + 6, 0.42f, LEFT, SOFT, text); }
+        }
+        const char *deal = run_can_buy(run, at) ? "A: buy" : !run_affords(run, o->price) ? run->stats[HP_SHOP] > 0 ? "Not enough HP" : "Too expensive" : "Hands are full";
+        int used = snprintf(text, sizeof text, "%s   Y: %s", deal, o->locked ? "unlock" : "lock");
+        if (run_can_ban(run, at)) snprintf(text + used, sizeof text - (size_t)used, "   X: ban (%d left)", run->bans);
+        hint(text);
+    } else if (at < ON_REROLL) {
+        int slot = at - ON_WEAPON;
+        const Weapon *w = &p->weapons[run->weapons[slot]];
+        heading(p, w->icon, w->name, w->tier, x, 8);
+        weapon_details(run, w, x, 50);
+        bool combine = run_combine_partner(run, slot) >= 0;
+        if (run->weapon_count > 1) snprintf(text, sizeof text, "%sX: recycle for %d", combine ? "A: combine    " : "", run_recycle_value(run, slot));
+        else snprintf(text, sizeof text, "Your only weapon");
+        hint(text);
+    } else if (at == ON_REROLL) {
+        gfx_text(x, 12, 0.6f, LEFT, WHITE, "Reroll");
+        gfx_text(x, 36, 0.46f, LEFT, SOFT, "Swap the offers for new ones.");
+        gfx_text(x, 52, 0.46f, LEFT, SOFT, "Locked offers stay.");
+        hint("A: reroll");
+    } else {
+        next_wave_top(run, x);
+        if (run_next_wave(run) <= p->wave_count) hint(run->endless ? "A: go    X: endless is on" : "A: go    X: endless is off");
+        else hint("A: go");
+    }
+}
+
+/* What you touched during a fight, over the paused game. */
+static void looking_top(const App *app) {
+    const Run *run = &app->run;
+    const Pack *p = app->pack;
+    char text[48];
+    gfx_rect(0, 0, TOP_W, SCREEN_H, (Color){18, 16, 22, 150});
+    gfx_rect(77, 4, 246, 232, INK);
+    gfx_rect(79, 6, 242, 228, PANEL);
+    if (app->looking < MAX_HELD) {
+        const Weapon *w = &p->weapons[run->weapons[app->looking]];
+        heading(p, w->icon, w->name, w->tier, 87, 10);
+        weapon_details(run, w, 87, 52);
+    } else {
+        const Item *item = &p->items[app->looking - MAX_HELD];
+        heading(p, item->icon, item->name, item->tier, 87, 10);
+        float y = item_details(p, item, 87, 52);
+        snprintf(text, sizeof text, item->most > 0 ? "You have %d (max %d)" : "You have %d", run->owned[app->looking - MAX_HELD], item->most);
+        gfx_text(87, y + 6, 0.42f, LEFT, SOFT, text);
+    }
+    gfx_text(87, 218, 0.42f, LEFT, GOLD, "Paused. Touch it again or press A to play");
+}
+
+static bool adds_enemies(const Pack *p, int danger) {
+    for (int i = 0; i < p->group_count; i++) if (p->groups[i].least_danger == danger) return true;
+    return false;
+}
+
+static void danger_top(const App *app) {
+    const Pack *p = app->pack;
+    bool on_endless = app->cursor >= p->danger_count;
+    int level = on_endless ? app->danger : app->cursor;
+    const Danger *d = &p->dangers[level];
+    char text[96];
+    float y = 74;
+    gfx_rect(0, 0, TOP_W, SCREEN_H, INK);
+    gfx_rect(4, 4, 392, 232, PANEL);
+    if (level > 5) snprintf(text, sizeof text, "Nightmare");
+    else snprintf(text, sizeof text, "Danger %d", level);
+    gfx_text(16, 12, 0.9f, LEFT, level < 3 ? GREEN : level < 5 ? GOLD : RED, text);
+    gfx_text(16, 44, 0.48f, LEFT, SOFT, level ? "On top of everything from the levels below:" : "The normal game. Best for a first run.");
+    if (level && adds_enemies(p, level)) { gfx_text(16, y, 0.5f, LEFT, WHITE, "New enemies show up"); y += 20; }
+    if (d->special_waves) {
+        snprintf(text, sizeof text, d->special_waves > 1 ? "%d waves with an elite or a horde" : "%d wave with an elite or a horde", d->special_waves);
+        gfx_text(16, y, 0.5f, LEFT, WHITE, text); y += 20;
+    }
+    if (d->health > 0 || d->damage > 0) {
+        snprintf(text, sizeof text, "Enemies have +%d%% health and +%d%% damage", (int)d->health, (int)d->damage);
+        gfx_text(16, y, 0.5f, LEFT, WHITE, text); y += 20;
+    }
+    if (d->two_bosses) { gfx_text(16, y, 0.5f, LEFT, RED, "Two bosses at the end"); y += 20; }
+    if (d->speed > 0 || d->inflation > 0) {
+        snprintf(text, sizeof text, "Enemies are %d%% faster, and prices rise faster", (int)d->speed);
+        gfx_text(16, y, 0.5f, LEFT, WHITE, text); y += 20;
+    }
+    if (d->fog || d->hail) gfx_text(16, y, 0.5f, LEFT, RED, "Some waves have fog, others flying shots");
+    if (app->endless) gfx_text(16, 192, 0.5f, LEFT, GOLD, "Endless: keep going after the last wave");
+    picture(p, p->characters[app->character].icon, 350, 45, 1.4f);
+    for (int i = 0; i < app->picked_count; i++) picture(p, choice_icon(p, &p->characters[app->character], app->picked[i]), 350, 90 + (float)i * 36, 1);
+    gfx_text(16, 214, 0.45f, LEFT, GOLD, on_endless ? "A: turn endless on or off    B: back" : "A: start    X: endless on or off    B: back");
+}
+
+static void best_result(const App *app, const char *name) {
+    const Record *best = save_record(&app->records, name);
+    char text[64];
+    if (!best || (best->danger < 0 && best->endless <= 0)) return;
+    int used = best->danger > 5 ? snprintf(text, sizeof text, "Won on Nightmare") : best->danger >= 0 ? snprintf(text, sizeof text, "Won on Danger %d", best->danger) : 0;
+    if (best->endless > 0) snprintf(text + used, sizeof text - (size_t)used, "%sEndless wave %d", used ? ", " : "", best->endless);
+    gfx_text(162, 204, 0.42f, LEFT, GREEN, text);
+}
+
+void view_top(const App *app) {
+    const Run *run = &app->run;
+    const Game *g = &app->game;
+    const Pack *p = app->pack;
+    char line[96];
+    switch (app->screen) {
+        case MENU: view_menu(p, app->character, app->time); break;
+        case OPTIONS:
+            if (app->came_from == FIGHT) view_world(g, app->options.far ? p->far_zoom : 1);
+            else view_menu(p, app->character, app->time);
+            break;
+        case TITLE:
+        case WEAPON_SCREEN: {
+            Run look;                       /* shows stats as this character would have them */
+            int who = app->screen == TITLE ? app->cursor : app->character, gun = 0;
+            const Character *c = &p->characters[who];
+            if (app->screen == WEAPON_SCREEN) gun = c->choices[app->cursor];
+            run_start(&look, p, who, &gun, app->screen == WEAPON_SCREEN, 0, 1);
+            gfx_rect(0, 0, TOP_W, SCREEN_H, INK);
+            gfx_rect(4, 4, 146, 232, PANEL);
+            gfx_rect(154, 4, 242, 232, PANEL);
+            stats_panel(&look, 10, 6, 13.4f);
+            if (app->screen == TITLE) {
+                heading(p, c->icon, c->name, -1, 162, 8);       /* characters have no tier */
+                perk_lines(p, &c->perks, "", 162, 46, 0.42f);
+                best_result(app, c->name);
+                hint(app->has_saved ? "A: new run    B: back" : "A: choose    B: back");
+            } else if (c->picks_items) {
+                const Item *item = &p->items[gun];
+                heading(p, item->icon, item->name, item->tier, 162, 8);
+                item_details(p, item, 162, 50);
+                hint("A: choose    B: back");
+            } else {
+                const Weapon *w = &p->weapons[look.weapons[look.weapon_count - 1]];
+                heading(p, w->icon, w->name, w->tier, 162, 8);
+                weapon_details(&look, w, 162, 50);
+                hint("A: choose    B: back");
+            }
+            break;
+        }
+        case DANGER_SCREEN: danger_top(app); break;
+        case FIGHT:
+            view_world(g, app->options.far ? p->far_zoom : 1);
+            if (app->looking >= 0) looking_top(app);
+            else if (app->paused) banner("Paused", WHITE, "START or A: keep playing    X: options", "B: menu, continue this wave later    SELECT: give up");
+            else if (g->phase == CLEARED) {
+                snprintf(line, sizeof line, "%d kills, %+d from harvesting", g->wave_kills, g->harvested);
+                banner("Wave complete!", GREEN, line, "");
+            }
+            break;
+        case CRATE_SCREEN:
+            menu_top(app);
+            if (run->crate_item >= 0) {
+                const Item *item = &p->items[run->crate_item];
+                heading(p, item->icon, item->name, item->tier, 162, 8);
+                item_details(p, item, 162, 50);
+            }
+            hint("A: choose    X: recycle");
+            break;
+        case LEVEL_SCREEN: {
+            const Item *item = &p->upgrades[run->choices[app->cursor]];
+            menu_top(app);
+            heading(p, item->icon, item->name, item->tier, 162, 8);
+            item_details(p, item, 162, 50);
+            hint("A: choose    Y: reroll");
+            break;
+        }
+        case SHOP: shop_top(app); break;
+        case WON_RUN:
+        case LOST_RUN: {
+            bool won = app->screen == WON_RUN;
+            gfx_rect(0, 0, TOP_W, SCREEN_H, INK);
+            int used = run->danger > 5 ? snprintf(line, sizeof line, "Nightmare") : snprintf(line, sizeof line, "Danger %d", run->danger);
+            snprintf(line + used, sizeof line - (size_t)used, ", wave %d, level %d, %d kills", run->wave, run->level, run->kills);
+            banner(won ? "You made it!" : "You died", won ? GREEN : RED, line, "Press A to play again");
+        }
+    }
+}
+
+/* ---- bottom screen ----------------------------------------------------------------- */
+
+static void item_strip(const Run *run, float y) {
+    const Pack *p = run->pack;
+    char text[16];
+    int shown = 0;
+    for (int i = 0; i < p->item_count && shown < 24; i++) {
+        if (!run->owned[i]) continue;
+        float x = 16 + (float)(shown % 12) * 26, at = y + 12 + (float)(shown / 12) * 25;
+        picture(p, p->items[i].icon, x, at, 0.68f);
+        if (run->owned[i] > 1) { snprintf(text, sizeof text, "%d", run->owned[i]); gfx_text(x + 11, at, 0.38f, RIGHT, WHITE, text); }
+        shown++;
+    }
+    if (!shown) gfx_text(BOTTOM_W / 2, y + 14, 0.44f, CENTER, DIM, "Items you buy show up here");
+}
+
+static void weapon_slot(const App *app, int slot, bool chosen) {
+    const Run *run = &app->run;
+    Box b = app_shop_box(app, ON_WEAPON + slot);
+    if (slot >= run->weapon_count) { frame(b, PANEL, false); return; }
+    const Weapon *w = &app->pack->weapons[run->weapons[slot]];
+    frame(b, CARDS[w->tier], chosen);
+    picture(app->pack, w->icon, b.x + b.w / 2, b.y + b.h / 2, fit(b));
+    if (run_combine_partner(run, slot) >= 0) gfx_text(b.x + b.w - 2, b.y - 1, b.h < 30 ? 0.4f : 0.5f, RIGHT, GOLD, "+");
+}
+
+static void shop_bottom(const App *app) {
+    const Run *run = &app->run;
+    const Pack *p = app->pack;
+    char text[48];
+    money(p, 14, 6, run->materials, true);
+    snprintf(text, sizeof text, "Shop after wave %d", run->wave);
+    gfx_text(64, 6, 0.46f, LEFT, SOFT, text);
+    Box b = app_shop_box(app, ON_REROLL);
+    frame(b, CARDS[1], app->cursor == ON_REROLL);
+    gfx_text(b.x + 8, b.y + 4, 0.46f, LEFT, WHITE, "Reroll");
+    money(p, b.x + 72, b.y + 4, run_reroll_price(run), run->materials >= run_reroll_price(run));
+
+    for (int i = 0; i < OFFERS; i++) {
+        const Offer *o = &run->offers[i];
+        b = app_shop_box(app, i);
+        if (o->index < 0 || o->sold) { frame(b, PANEL, app->cursor == i); if (o->sold) gfx_text(b.x + b.w / 2, b.y + 20, 0.5f, CENTER, DIM, "Sold"); continue; }
+        int tier = o->weapon ? p->weapons[o->index].tier : p->items[o->index].tier;
+        frame(b, CARDS[tier], app->cursor == i);
+        picture(p, o->weapon ? p->weapons[o->index].icon : p->items[o->index].icon, b.x + 22, b.y + 22, 1);
+        gfx_text(b.x + 44, b.y + 4, 0.42f, LEFT, TIERS[tier], o->weapon ? p->weapons[o->index].name : p->items[o->index].name);
+        gfx_text(b.x + 44, b.y + 20, 0.4f, LEFT, SOFT, o->weapon ? "Weapon" : "Item");
+        cost(run, b.x + 52, b.y + 38, o->price);
+        if (o->locked) gfx_text(b.x + b.w - 5, b.y + 38, 0.42f, RIGHT, GOLD, "Locked");
+    }
+    for (int i = 0; i < app_weapon_places(app) && (i < run_slots(run) || i < 6); i++) weapon_slot(app, i, app->cursor == ON_WEAPON + i);
+    b = app_shop_box(app, ON_GO);
+    frame(b, (Color){44, 110, 60, 255}, app->cursor == ON_GO);
+    snprintf(text, sizeof text, "Wave %d", run_next_wave(run));
+    gfx_text(b.x + b.w / 2, b.y + 8, 0.6f, CENTER, WHITE, text);
+    item_strip(run, 189);
+}
+
+static void fight_bottom(const App *app, float fps) {
+    const Run *run = &app->run;
+    char text[24];
+    gfx_rect(4, 4, 146, 232, PANEL);
+    gfx_rect(154, 4, 162, 232, PANEL);
+    stats_panel(run, 10, 6, 13.4f);
+    gfx_text(162, 8, 0.46f, LEFT, GOLD, "Weapons");
+    for (int i = 0; i < run->weapon_count; i++) {
+        const Weapon *w = &app->pack->weapons[run->weapons[i]];
+        Box b = app_held_box(app, i);
+        frame(b, CARDS[w->tier], app->looking == i);
+        picture(app->pack, w->icon, b.x + b.w / 2, b.y + b.h / 2, fit(b));
+    }
+    gfx_text(162, 124, 0.46f, LEFT, GOLD, "Items");
+    if (app_item_pages(app) > 1) {
+        snprintf(text, sizeof text, "More  %d/%d", app->item_page + 1, app_item_pages(app));
+        gfx_text(310, 124, 0.46f, RIGHT, WHITE, text);
+    }
+    for (int i = 0; i < ITEMS_PER_PAGE; i++) {
+        int item = app_item_at(app, i);
+        if (item < 0) break;
+        Box b = app_item_box(i);
+        if (app->looking == MAX_HELD + item) frame((Box){b.x + 3, b.y + 1, b.w - 6, b.h - 2}, PANEL, true);
+        picture(app->pack, app->pack->items[item].icon, b.x + b.w / 2, b.y + b.h / 2, 0.68f);
+        if (run->owned[item] < 2) continue;
+        snprintf(text, sizeof text, "%d", run->owned[item]);
+        gfx_text(b.x + b.w - 3, b.y + 11, 0.38f, RIGHT, WHITE, text);
+    }
+    gfx_text(162, 221, 0.4f, LEFT, SOFT, "START: pause");
+    snprintf(text, sizeof text, "%d FPS", (int)(fps + 0.5f));
+    gfx_text(310, 221, 0.4f, RIGHT, SOFT, text);
+}
+
+static void options_bottom(const App *app) {
+    static const char *const names[] = {"Music", "Game sounds", "Resolution", "Zoom"};
+    static const char *const sides[2][2] = {{"Low", "High"}, {"Close", "Far"}};
+    static const char *const help[] = {"How loud the music is", "How loud everything else is", "High is sharper. Made for the New 3DS", "Far shows a bit more of the map", ""};
+    const Options *o = &app->options;
+    char text[8];
+    gfx_text(BOTTOM_W / 2, 4, 0.6f, CENTER, WHITE, "Options");
+    for (int i = 0; i < ON_BACK; i++) {
+        Box b = app_option_box(app, i), c = app_option_control(i);
+        frame(b, PANEL, app->cursor == i);
+        gfx_text(b.x + 10, b.y + 8, 0.52f, LEFT, WHITE, names[i]);
+        if (i < ON_RESOLUTION) {
+            int level = i == ON_MUSIC ? o->music : o->sounds;
+            for (int n = 1; n <= 10; n++) gfx_rect(c.x + c.w * (float)n / 11, c.y + 9, c.w / 11 - 3, 15, n <= level ? GREEN : DIM);
+            snprintf(text, sizeof text, "%d", level);
+            gfx_text(c.x + 4, c.y + 8, 0.46f, CENTER, level ? WHITE : RED, text);
+            continue;
+        }
+        bool right = i == ON_RESOLUTION ? o->high : o->far;
+        for (int n = 0; n < 2; n++) {
+            Box half = {c.x + (float)n * c.w / 2, c.y + 4, c.w / 2 - 4, c.h - 8};
+            frame(half, right == n ? (Color){44, 110, 60, 255} : CARDS[0], false);
+            gfx_text(half.x + half.w / 2, half.y + 4, 0.5f, CENTER, right == n ? WHITE : SOFT, sides[i - ON_RESOLUTION][n]);
+        }
+    }
+    bool failed = app->no_high && app->cursor == ON_RESOLUTION;
+    gfx_text(BOTTOM_W / 2, 180, 0.44f, CENTER, failed ? RED : SOFT, failed ? "High didn't work here. Is sharp.pak on the SD card?" : help[app->cursor]);
+    Box b = app_option_box(app, ON_BACK);
+    frame(b, (Color){44, 110, 60, 255}, app->cursor == ON_BACK);
+    gfx_text(BOTTOM_W / 2, b.y + 7, 0.55f, CENTER, WHITE, "Back");
+}
+
+void view_bottom(const App *app, float fps) {
+    const Run *run = &app->run;
+    const Pack *p = app->pack;
+    char text[64];
+    gfx_rect(0, 0, BOTTOM_W, SCREEN_H, INK);
+    switch (app->screen) {
+        case MENU:
+            for (int i = 0; i < 3; i++) {
+                static const char *const names[] = {"Start", "Options", "Exit"};
+                Box b = app_menu_box(app, i);
+                frame(b, i ? PANEL : (Color){44, 110, 60, 255}, app->cursor == i);
+                gfx_text(BOTTOM_W / 2, b.y + 15, 0.8f, CENTER, WHITE, names[i]);
+            }
+            break;
+        case OPTIONS: options_bottom(app); break;
+        case TITLE:
+            if (app->has_saved) {
+                gfx_rect(4, 2, 312, 22, (Color){44, 110, 60, 255});
+                snprintf(text, sizeof text, "X: continue with %s, wave %d", p->characters[app->saved.run.character].name, app->saved.run.wave + (app->saved.screen != FIGHT));
+            } else snprintf(text, sizeof text, "Choose a character");
+            gfx_text(BOTTOM_W / 2, 5, 0.52f, CENTER, WHITE, text);
+            for (int i = 0; i < p->character_count; i++) {
+                Box b = app_face_box(app, i);
+                frame(b, PANEL, app->cursor == i);
+                picture(p, p->characters[i].icon, b.x + b.w / 2, b.y + b.h / 2, 0.88f);
+                const Record *best = save_record(&app->records, p->characters[i].name);
+                if (best && best->danger >= 0) gfx_rect(b.x, b.y + b.h - 3, b.w * (float)(best->danger + 1) / 7, 3, best->danger < 5 ? GREEN : best->danger < 6 ? GOLD : RED);
+            }
+            break;
+        case WEAPON_SCREEN: {
+            const Character *c = &p->characters[app->character];
+            if (c->picks_items) snprintf(text, sizeof text, "%s: choose a pet", c->name);
+            else snprintf(text, sizeof text, c->picks > 1 ? "%s: choose weapon %d of %d" : "%s: choose a weapon", c->name, app->picked_count + 1, c->picks);
+            gfx_text(BOTTOM_W / 2, 8, 0.58f, CENTER, WHITE, text);
+            for (int i = 0; i < c->choice_count; i++) {
+                Box b = app_starter_box(app, i);
+                frame(b, PANEL, app->cursor == i);
+                picture(p, choice_icon(p, c, c->choices[i]), b.x + b.w / 2, b.y + b.h / 2, fit(b));
+            }
+            break;
+        }
+        case DANGER_SCREEN:
+            gfx_text(BOTTOM_W / 2, 10, 0.6f, CENTER, WHITE, "How dangerous?");
+            for (int i = 0; i < p->danger_count; i++) {
+                Box b = app_danger_box(app, i);
+                frame(b, CARDS[i < 3 ? i ? 1 : 0 : i < 5 ? 2 : 3], app->cursor == i);
+                if (i > 5) snprintf(text, sizeof text, "Nightmare");
+                else snprintf(text, sizeof text, "Danger %d", i);
+                gfx_text(b.x + b.w / 2, b.y + 13, 0.6f, CENTER, WHITE, text);
+            }
+            {
+                Box b = app_danger_box(app, p->danger_count);
+                frame(b, app->endless ? (Color){44, 110, 60, 255} : PANEL, app->cursor == p->danger_count);
+                gfx_text(b.x + b.w / 2, b.y + 13, 0.55f, CENTER, WHITE, app->endless ? "Endless: on" : "Endless: off");
+            }
+            break;
+        case FIGHT: fight_bottom(app, fps); break;
+        case CRATE_SCREEN: {
+            const Item *item = run->crate_item >= 0 ? &p->items[run->crate_item] : NULL;
+            gfx_text(BOTTOM_W / 2, 12, 0.65f, CENTER, WHITE, run->red_crates_waiting ? "The elite dropped a crate!" : "You found a crate!");
+            if (item) {
+                frame((Box){110, 44, 100, 90}, CARDS[item->tier], false);
+                picture(p, item->icon, 160, 89, 2);
+                gfx_text(BOTTOM_W / 2, 142, 0.58f, CENTER, TIERS[item->tier], item->name);
+            }
+            for (int i = 0; i < 2; i++) {
+                Box b = app_crate_box(app, i);
+                frame(b, i ? CARDS[3] : (Color){44, 110, 60, 255}, app->cursor == i);
+                if (i && item) snprintf(text, sizeof text, "Recycle (+%d)", run_item_value(run, run->crate_item));
+                gfx_text(b.x + b.w / 2, b.y + 11, 0.5f, CENTER, WHITE, i ? item ? text : "Skip" : "Take it");
+            }
+            break;
+        }
+        case LEVEL_SCREEN:
+            snprintf(text, sizeof text, run->levels_waiting > 1 ? "Level up! (%d to go)" : "Level up!", run->levels_waiting);
+            gfx_text(12, 6, 0.55f, LEFT, GOLD, text);
+            {
+                Box b = app_top_button();
+                int price = run_level_reroll_price(run);
+                frame(b, CARDS[1], false);
+                gfx_text(b.x + 6, b.y + 4, 0.44f, LEFT, WHITE, "Y: reroll");
+                money(p, b.x + 76, b.y + 4, price, run->materials >= price);
+            }
+            for (int i = 0; i < OFFERS; i++) {
+                const Item *item = &p->upgrades[run->choices[i]];
+                Box b = app_card_box(app, i);
+                frame(b, CARDS[item->tier], app->cursor == i);
+                picture(p, item->icon, b.x + 24, b.y + 26, 1.1f);
+                gfx_text(b.x + 48, b.y + 16, 0.5f, LEFT, TIERS[item->tier], item->name);
+                for (int n = 0; n < item->perks.bonus_count && n < 2; n++) bonus_line(p, &item->perks.bonuses[n], b.x + 10, b.y + 52 + (float)n * 15, 0.48f);
+            }
+            break;
+        case SHOP: shop_bottom(app); break;
+        case WON_RUN:
+        case LOST_RUN:
+            gfx_rect(4, 4, 312, 176, PANEL);
+            gfx_text(12, 8, 0.5f, LEFT, GOLD, "Your run");
+            for (int i = 0; i < run->weapon_count; i++) picture(p, p->weapons[run->weapons[i]].icon,
+                    run->weapon_count > 6 ? 24 + (float)(i % 12) * 25 : 34 + (float)i * 50, run->weapon_count > 6 ? 46 + (float)(i / 12) * 28 : 60, run->weapon_count > 6 ? 0.7f : 1.2f);
+            snprintf(text, sizeof text, "%d materials left over", run->materials);
+            gfx_text(12, 100, 0.48f, LEFT, SOFT, text);
+            item_strip(run, 186);
+            break;
+    }
+}

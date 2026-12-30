@@ -1,0 +1,15 @@
+# Made from your own copy of Brotato. Never upload these.
+output/
+*.pak
+gamedata.json
+brotato-full/
+brotato-data/
+
+# Made by building
+app/build/
+app/*.3dsx
+app/*.smdh
+app/*.elf
+app/*.map
+__pycache__/
+*.pyc
