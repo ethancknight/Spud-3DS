@@ -1,3 +1,4 @@
 # Same line endings everywhere, or the build scripts break
 * text=auto eol=lf
 *.cia binary
+*.bat text eol=crlf

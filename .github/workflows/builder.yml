@@ -3,6 +3,7 @@ name: Spud Builder
 
 on:
   push:
+    paths-ignore: ["**.md"]     # editing only the README doesn't need a new exe
   workflow_dispatch:        # adds a "Run workflow" button on the Actions page
 
 permissions:
