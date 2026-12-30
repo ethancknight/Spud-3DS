@@ -5,7 +5,26 @@ Nothing from Brotato is stored in this tool.
 
 ## INSTALLATION
 
-PLACEHOLDER
+Required software: 
+- GDRE Tools (Godot Reverse Engineering)
+
+Installation: 
+- Use GDRE Tools to decompile your steam installation
+of brotato. After exporting, it will give you a folder 
+literally titled "brotato" with all of brotatos assets 
+and data. Do not modify this folder. 
+- Run the installer from the releases page. Point it 
+to your decompiled brotato folder. 
+- The installer will output a folder titled "3ds". The 
+contents go in your "3ds" folder on your 3ds SD card. 
+- Install the .cia shortcut from the releases page. This 
+is a shortcut only, it will only work once the contents of 
+the "3ds" folder have been put on the SD card. 
+- Launch the game from the home menu. It installs 
+itself as "Spud"
+
+- Updates require re-building the game again with newly 
+released exe files. 
 
 ## CIA SHORTCUT
 
