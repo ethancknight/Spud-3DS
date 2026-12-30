@@ -1,0 +1,104 @@
+# Makes SpudBuilder.exe after every push. See "The Windows program" in README.md.
+name: Spud Builder
+
+on:
+  push:
+  workflow_dispatch:        # adds a "Run workflow" button on the Actions page
+
+permissions:
+  contents: read
+
+concurrency:                # a newer push replaces one that's still building
+  group: builder-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  console:
+    name: Compile the 3DS program
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitarm:latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run the self-checks
+        run: python3 -B tests.py
+      - name: Compile spud.3dsx
+        run: make -C app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spud-3dsx
+          path: app/spud.3dsx
+          if-no-files-found: error
+
+  windows:
+    name: Pack SpudBuilder.exe
+    needs: console
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@v8
+        with:
+          name: spud-3dsx
+          path: payload
+      - name: Run the self-checks on Windows
+        run: python -B tests.py
+      - name: Pack everything into one file
+        shell: bash
+        run: |
+          cp shortcut/spud.cia payload/
+          echo "build ${{ github.run_number }}, $(date -u +%Y-%m-%d)" > payload/version.txt
+          python -m pip install --disable-pip-version-check pyinstaller==6.22.3
+          python -m PyInstaller --noconfirm --onefile --windowed --name SpudBuilder \
+            --add-data "payload;payload" --add-data "settings.ini;." builder.py
+          cp shortcut/spud.cia dist/
+      - name: Try the finished program
+        shell: pwsh
+        run: |
+          $run = Start-Process dist\SpudBuilder.exe -ArgumentList "--check", "check.txt" -PassThru
+          if (-not $run.WaitForExit(120000)) { $run.Kill(); throw "SpudBuilder.exe didn't finish its check" }
+          Get-Content check.txt
+          if ($run.ExitCode -ne 0) { throw "SpudBuilder.exe failed its check" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: SpudBuilder
+          path: |
+            dist/SpudBuilder.exe
+            dist/spud.cia
+          if-no-files-found: error
+
+  publish:
+    name: Put it on the Releases page
+    needs: windows
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: SpudBuilder
+      - name: Replace the last files with these
+        run: |
+          cat > notes.md <<'END'
+          **Files**
+          - `SpudBuilder.exe`: makes the 3DS version from your own decompiled Brotato. Download it again for each new version.
+          - `spud.cia`: the HOME Menu shortcut. Install it once with FBI. It doesn't change with new versions.
+
+          Neither file contains anything from Brotato.
+
+          END
+          echo "Build ${{ github.run_number }}, made from ${{ github.sha }}" >> notes.md
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest SpudBuilder.exe spud.cia --clobber
+            gh release edit latest --notes-file notes.md
+            # Keeps GitHub's own "Source code" downloads on the same version
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/latest" -f sha="${{ github.sha }}" -F force=true >/dev/null \
+              || echo "::warning::The source code downloads still show an older version"
+          else
+            gh release create latest SpudBuilder.exe spud.cia --target "${{ github.sha }}" --title "Spud Builder" --notes-file notes.md
+          fi

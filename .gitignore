@@ -13,3 +13,9 @@ app/*.elf
 app/*.map
 __pycache__/
 *.pyc
+
+# Made when packing SpudBuilder.exe
+payload/
+build/
+dist/
+*.spec

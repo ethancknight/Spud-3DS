@@ -20,6 +20,10 @@ from converter import compare, unused
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+class Problem(Exception):
+    """Something the person running this can fix. The text says what."""
+
+
 def tidy(value):
     """JSON has no infinity, so write it as text."""
     if isinstance(value, float) and not math.isfinite(value):
@@ -45,6 +49,67 @@ def copy_music(project, folder, wanted):
     return len(songs)
 
 
+def convert(folder, output, pack_file=None, dlc=(), character="character_well_rounded",
+            settings=os.path.join(HERE, "settings.ini"), say=print):
+    """Reads the project in folder. Reports go to output, and the 3DS files next to pack_file."""
+    project = Project(folder)
+    if not project.exists(ITEM_SERVICE):
+        raise Problem("That doesn't look like a decompiled Brotato project:\n  %s" % project.root)
+    say("Reading %s" % project.root)
+    extractor = Extractor(project, list(dlc))
+    extractor.run()
+    unknown = set(dlc) - set(extractor.known_dlc)
+    if unknown:
+        raise Problem("No DLC called %s. This copy knows: %s" % (
+            ", ".join(sorted(unknown)), ", ".join(extractor.known_dlc)))
+    text, summary = build(extractor)
+
+    os.makedirs(output, exist_ok=True)
+    with open(os.path.join(output, "report.txt"), "w", encoding="utf-8") as handle:
+        handle.write(text)
+    with open(os.path.join(output, "gamedata.json"), "w", encoding="utf-8") as handle:
+        json.dump(tidy(extractor.tables), handle, indent=1, ensure_ascii=False, allow_nan=False)
+
+    for name, rows in extractor.tables.items():
+        say("  %4d %s" % (len(rows), name))
+    say("Unreadable files: %(errors)d   Missing files: %(missing)d" % summary)
+    say("Wrote report.txt and gamedata.json to %s" % os.path.abspath(output))
+    if not pack_file:
+        return
+
+    place = os.path.dirname(os.path.abspath(pack_file))
+    extractor.tables, looked_up = unused.watch_tables(extractor.tables)
+    pack = Pack(extractor, settings, character)
+    say("Making the 3DS art, sounds and data. This is the slow part.")
+    try:
+        data = pack.build()
+    except (PackError, ImageError) as problem:
+        raise Problem("Could not build the data pack: %s" % problem)
+    except Exception as problem:
+        if not (project.missing or project.errors):
+            raise
+        raise Problem("This decompiled copy isn't complete: %d files are missing and %d can't be read. "
+                      "report.txt lists them. Decompile Brotato again, then try once more.\n(%s: %s)" % (
+                          len(project.missing), len(project.errors), type(problem).__name__, problem))
+    os.makedirs(place, exist_ok=True)
+    with open(pack_file, "wb") as handle:
+        handle.write(data)
+    say("Wrote %s (%d KB)" % (os.path.abspath(pack_file), len(data) // 1024))
+    with open(os.path.join(place, "sharp.pak"), "wb") as handle:
+        handle.write(pack.high)
+    say("Wrote the sharper art for high resolution (%d KB)" % (len(pack.high) // 1024))
+    songs = copy_music(project, os.path.join(place, "music"), pack.settings.getfloat("sound", "music_volume", fallback=0) > 0)
+    say("Copied %d songs" % songs)
+    compare.write(pack, os.path.join(output, "compare.html"))
+    ignored = unused.find(extractor.tables, looked_up)
+    unused.write(ignored, os.path.join(output, "unused.txt"))
+    say("Wrote compare.html, to hold next to the PC game")
+    say("Settings in your files that aren't used yet: %d (listed in unused.txt)" % len(ignored))
+    say("Not on the 3DS yet:")
+    for note in pack.skipped:
+        say("  %s" % note)
+
+
 def main():
     sys.stdout.reconfigure(errors="replace")    # some terminals can't show every letter
     options = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -57,55 +122,10 @@ def main():
     options.add_argument("--character", default="character_well_rounded",
                          help="who comes first on the character screen")
     args = options.parse_args()
-
-    project = Project(args.project)
-    if not project.exists(ITEM_SERVICE):
-        sys.exit("That doesn't look like a decompiled Brotato project:\n  %s" % project.root)
-    print("Reading %s" % project.root)
-    extractor = Extractor(project, args.dlc)
-    extractor.run()
-    unknown = set(args.dlc) - set(extractor.known_dlc)
-    if unknown:
-        sys.exit("No DLC called %s. This copy knows: %s" % (
-            ", ".join(sorted(unknown)), ", ".join(extractor.known_dlc)))
-    text, summary = build(extractor)
-
-    os.makedirs(args.output, exist_ok=True)
-    with open(os.path.join(args.output, "report.txt"), "w", encoding="utf-8") as handle:
-        handle.write(text)
-    with open(os.path.join(args.output, "gamedata.json"), "w", encoding="utf-8") as handle:
-        json.dump(tidy(extractor.tables), handle, indent=1, ensure_ascii=False, allow_nan=False)
-
-    for name, rows in extractor.tables.items():
-        print("  %4d %s" % (len(rows), name))
-    print("Unreadable files: %(errors)d   Missing files: %(missing)d" % summary)
-    print("Wrote report.txt and gamedata.json to %s" % os.path.abspath(args.output))
-
-    if args.pack:
-        extractor.tables, looked_up = unused.watch_tables(extractor.tables)
-        pack = Pack(extractor, os.path.join(HERE, "settings.ini"), args.character)
-        try:
-            data = pack.build()
-        except (PackError, ImageError) as problem:
-            sys.exit("Could not build the data pack: %s" % problem)
-        os.makedirs(os.path.dirname(os.path.abspath(args.pack)), exist_ok=True)
-        with open(args.pack, "wb") as handle:
-            handle.write(data)
-        print("Wrote %s (%d KB)" % (os.path.abspath(args.pack), len(data) // 1024))
-        with open(os.path.join(os.path.dirname(os.path.abspath(args.pack)), "sharp.pak"), "wb") as handle:
-            handle.write(pack.high)
-        print("Wrote the sharper art for high resolution (%d KB)" % (len(pack.high) // 1024))
-        songs = copy_music(project, os.path.join(os.path.dirname(os.path.abspath(args.pack)), "music"),
-                           pack.settings.getfloat("sound", "music_volume", fallback=0) > 0)
-        print("Copied %d songs" % songs)
-        compare.write(pack, os.path.join(args.output, "compare.html"))
-        ignored = unused.find(extractor.tables, looked_up)
-        unused.write(ignored, os.path.join(args.output, "unused.txt"))
-        print("Wrote compare.html, to hold next to the PC game")
-        print("Settings in your files that aren't used yet: %d (listed in unused.txt)" % len(ignored))
-        print("Not on the 3DS yet:")
-        for note in pack.skipped:
-            print("  %s" % note)
+    try:
+        convert(args.project, args.output, args.pack, args.dlc, args.character)
+    except Problem as problem:
+        sys.exit(str(problem))
 
 
 if __name__ == "__main__":

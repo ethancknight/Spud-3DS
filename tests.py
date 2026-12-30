@@ -7,6 +7,8 @@ import unittest
 import wave
 import zlib
 
+import builder
+import convert
 from converter.effects import (ACTIONS, CLASS_FIELDS, COUNTED, EXTRAS, STATS, TRIGGERS, WHENS, Effects,
                                Unsupported)
 from converter.godot_text import ParseError, parse
@@ -46,7 +48,7 @@ class Loading(unittest.TestCase):
         self.write("child.gd", "extends Base\nexport var two = 2\n")
 
     def write(self, name, text):
-        with open(os.path.join(self.folder.name, name), "w") as handle:
+        with open(os.path.join(self.folder.name, name), "w", encoding="utf-8") as handle:
             handle.write(text)
 
     def test_defaults_are_inherited(self):
@@ -201,7 +203,7 @@ class EffectTests(unittest.TestCase):
                 self.convert(value=1, **effect)
 
     def test_lists_match_the_3ds_program(self):
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app", "source", "pack.h")) as handle:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app", "source", "pack.h"), encoding="utf-8") as handle:
             header = re.sub(r"/\*.*?\*/", "", handle.read(), flags=re.S)
         for last, python in (("StatId", STATS + EXTRAS + [0]), ("When", WHENS + [0]), ("Counted", COUNTED + [0]),
                              ("ClassField", CLASS_FIELDS), ("Trigger", TRIGGERS + [0]), ("Action", ACTIONS + [0])):
@@ -233,6 +235,45 @@ class UnusedSettings(unittest.TestCase):
         from converter import shop
         text = "const A: = 300\nconst B: float = 0.25\nvar A = 5\nconst C = other"
         self.assertEqual(shop.numbers(text, {"A": "a", "B": "b", "C": "c"}), {"a": 300, "b": 0.25})
+
+
+class Builder(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.top = os.path.realpath(folder.name)
+
+    def project(self, name):
+        path = os.path.join(self.top, name)
+        inside = os.path.join(path, *builder.ITEM_SERVICE.replace("res://", "").split("/"))
+        os.makedirs(os.path.dirname(inside))
+        open(inside, "wb").close()
+        return path
+
+    def test_finds_the_project_or_the_folder_around_it(self):
+        path = self.project("mine")
+        self.assertEqual(builder.find_project(path), path)
+        self.assertEqual(builder.find_project(self.top), path)
+
+    def test_wrong_folders_are_explained(self):
+        with self.assertRaisesRegex(convert.Problem, "no decompiled"):
+            builder.find_project(self.top)
+        open(os.path.join(self.top, "Brotato.pck"), "wb").close()
+        with self.assertRaisesRegex(convert.Problem, "game itself"):
+            builder.find_project(self.top)
+        with self.assertRaisesRegex(convert.Problem, "first"):
+            builder.find_project("")
+        self.project("one"), self.project("two")
+        with self.assertRaisesRegex(convert.Problem, "more than one"):
+            builder.find_project(self.top)
+
+    def test_never_writes_into_the_project(self):
+        path = self.project("mine")
+        for result in (path, os.path.join(path, "new", "folder")):
+            with self.assertRaisesRegex(convert.Problem, "outside"):
+                builder.make(path, result)
+        self.assertFalse(os.path.exists(os.path.join(path, "new")))
+        self.assertFalse(builder.within(path + "-other", path))
 
 
 if __name__ == "__main__":
