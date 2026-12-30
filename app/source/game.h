@@ -17,7 +17,6 @@
 #define MAX_BLASTS 24
 #define MAX_BUILT 64
 #define MAX_ACTIVE 64
-#define ORBIT_ARMS 3
 #define STEP (1.0f / 60.0f)
 
 typedef enum { FIGHTING, CLEARED, DIED } Phase;
@@ -28,7 +27,7 @@ typedef struct {
     float warning;              /* counts down while only the red X shows */
     float health, max_health, speed, power, flash, walk, age;   /* power: damage multiplier */
     Vec at, push, goal, aim;    /* aim: where whoever it hunts is */
-    float goal_wait, range, state_age;
+    float goal_wait, range, spin, usual_speed;   /* spin: angle of the shots that circle it */
     int eaten, meals;           /* Gobblers eat materials and grow */
     int state;                  /* which behavior: bosses switch between several */
     float waits[3];
@@ -37,7 +36,7 @@ typedef struct {
     int hurried;
     Vec charge;
     bool was_weak;              /* takes extra damage only once */
-    int burns;                  /* how many more times it burns */
+    int burns, spread;          /* how many more times it burns, and how often that jumps on */
     uint32_t near_healers;      /* which healers' circles it is inside, by their place in the list */
     float burn_damage, burn_wait, slowed, chill, weak_left;     /* slowed: speed lost for now, chill: % for good */
     bool near_bot;
@@ -92,7 +91,7 @@ typedef struct {
     Phase phase;
     uint32_t ground_seed;
     float time, length, phase_time, zone_w, zone_h;
-    int next_id, crates_dropped;
+    int next_id, crates_dropped, lit;       /* lit: who the last hit set on fire */
     int bosses[MAX_BOSSES];     /* bosses, then elites: places in enemies, or -1 */
     int real_bosses, elites;    /* how many of each there were */
     bool last_wave, boss_gone, half_done;
@@ -110,7 +109,7 @@ typedef struct {
     int most_health;
     int shields;                /* hits that will do nothing */
     float unhurt;               /* seconds since you last took damage */
-    bool wants_fruit, has_timed, by_structure, by_pet, no_push;
+    bool has_timed, by_structure, by_pet, no_push;
     const Weapon *ember;        /* the burn that makes other burns stronger (Scared Sausage), and by how much */
     float ember_damage;
     int looters_sent;

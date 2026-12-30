@@ -25,7 +25,7 @@ typedef struct {
     float earned[STAT_COUNT];       /* gained for good: upgrades, level-ups, ends of waves */
     float now[STAT_COUNT];          /* gained until this wave ends */
     float next[STAT_COUNT];         /* waiting for the next wave */
-    float gains[LEVELS];            /* how much every change of a stat counts, usually 1 */
+    float gains[STAT_COUNT];           /* how much every change of a stat counts, usually 1 */
     float scales[LEVELS];           /* extra ways every weapon grows, in % of a stat */
     bool capped[LEVELS];
     float caps[LEVELS];

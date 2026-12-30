@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define VERSION 7
+#define VERSION 8
 #define COUNT(array) (sizeof(array) / sizeof((array)[0]))
 
 typedef struct { const char *at, *end; bool bad; } Line;
@@ -139,8 +139,8 @@ static void read_enemy_field(EnemyKind *e, Line *line) {
         {"heal_per_wave", &e->heal_per_wave}, {"aura", &e->aura}, {"buff_every", &e->buff_every},
         {"buff_count", &e->buff_count}, {"buff_hp", &e->buff_health}, {"buff_damage", &e->buff_damage},
         {"buff_speed", &e->buff_speed}, {"hurry_every", &e->hurry_every}, {"hurry_speed", &e->hurry_speed},
-        {"hurry_most", &e->hurry_most}, {"leaves_kind", &e->leaves_kind}, {"leaves_count", &e->leaves_count}, {"never_drops", &e->never_drops}, {"never_buffed", &e->never_buffed}, {"leaves_first", &e->leaves_first}, {"shots_vanish", &e->shots_vanish}, {"orbit", &e->orbit},
-        {"hatches", &e->hatches}, {"loop_seconds", &e->loop_seconds}, {"eats", &e->eats},
+        {"hurry_most", &e->hurry_most}, {"leaves_kind", &e->leaves_kind}, {"leaves_count", &e->leaves_count}, {"never_drops", &e->never_drops}, {"never_buffed", &e->never_buffed}, {"leaves_first", &e->leaves_first}, {"shots_vanish", &e->shots_vanish}, {"orbit_speed", &e->orbit_speed}, {"orbit_radius", &e->orbit_radius}, {"orbit_damage", &e->orbit_damage}, {"orbit_growth", &e->orbit_growth},
+        {"hatches", &e->hatches}, {"eats", &e->eats},
         {"eats_slower", &e->eats_slower}, {"eats_health", &e->eats_health}};
     set_field(line, fields, COUNT(fields));
 }
@@ -154,9 +154,9 @@ static void read_attack_field(Attack *a, Line *line) {
         {"random_direction", &a->any_direction}, {"charge_duration", &a->charge_time},
         {"charge_speed", &a->charge_speed}, {"initial_cooldown", &a->first_wait}, {"area", &a->area},
         {"on_target", &a->on_target}, {"in_ring", &a->in_ring}, {"outward", &a->outward},
-        {"one_direct", &a->one_direct}, {"turns_art", &a->turns_art}, {"mid_charge", &a->mid_charge}, {"spot_a", &a->spot_a}, {"spot_b", &a->spot_b}, {"from_spots", &a->from_spots},
-        {"windup", &a->windup}, {"hit_radius", &a->hit_radius}, {"hurts_after", &a->hurts_after},
-        {"hurts_for", &a->hurts_for}, {"long", &a->is_long}, {"ahead", &a->ahead}, {"quick", &a->quick}, {"spawns", &a->spawns}};
+        {"one_direct", &a->one_direct}, {"turns_art", &a->turns_art}, {"mid_charge", &a->mid_charge}, {"with_spawn", &a->with_spawn}, {"along_move", &a->along_move}, {"from_unit", &a->from_unit}, {"spot_a", &a->spot_a}, {"spot_b", &a->spot_b}, {"from_spots", &a->from_spots},
+        {"windup", &a->windup}, {"rest", &a->rest}, {"hit_radius", &a->hit_radius}, {"hurts_after", &a->hurts_after},
+        {"hurts_for", &a->hurts_for}, {"long", &a->is_long}, {"ahead", &a->ahead}, {"spawns", &a->spawns}};
     set_field(line, fields, COUNT(fields));
 }
 
@@ -211,6 +211,10 @@ static bool read_enemy_line(Pack *p, Place *now, const char *word, Line *line) {
         if (!e->behavior_count) { line->bad = true; return true; }
         e->behaviors[e->behavior_count - 1].below_health = number(line);
         e->behaviors[e->behavior_count - 1].after_seconds = number(line);
+        e->behaviors[e->behavior_count - 1].faster = number(line);
+    } else if (!strcmp(word, "e_orbit")) {
+        float *far = ADD(line, e->orbit, e->orbit_count);
+        if (far) *far = number(line);
     } else if (!strcmp(word, "a")) {
         if (now->attack) read_attack_field(now->attack, line);
         else line->bad = true;

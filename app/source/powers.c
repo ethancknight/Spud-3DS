@@ -44,19 +44,21 @@ static void run_blasts(Game *g) {
 
 /* ---- burning and slowing ------------------------------------------------------- */
 
-static void set_alight(Enemy *e, float damage, int burns) {
-    if (e->burns > 0 && e->burn_damage > damage) damage = e->burn_damage;
-    e->burn_damage = damage;
+/* The stronger fire wins. A new one doesn't restart the clock (game wiki). */
+static void set_alight(Enemy *e, float damage, int burns, int spread) {
+    if (e->burns <= 0) { e->burn_damage = e->burn_wait = 0; e->spread = 0; }
+    e->burn_damage = fmaxf(e->burn_damage, damage);
     if (burns > e->burns) e->burns = burns;
+    if (spread > e->spread) e->spread = spread;
 }
 
 static Enemy *next_to_burn(Game *g, Vec from) {
     Enemy *best = NULL;
-    float reach = 200;
+    float reach = 128;
     for (int i = 0; i < MAX_ENEMIES; i++) {
         Enemy *e = &g->enemies[i];
         if (!targetable(e) || e->burns > 0 || g->pack->kinds[e->kind].is_tree > 0) continue;
-        float far = length(sub(e->at, from));
+        float far = length(sub(hurt_spot(g->pack, e), from)) - g->pack->kinds[e->kind].hurt.radius;
         if (far <= reach) { reach = far; best = e; }
     }
     return best;
@@ -67,28 +69,29 @@ static void burn(Game *g, Enemy *e, const Weapon *fire) {
     /* Scared Sausage adds to every other burn, and each extra copy to its own. */
     float more = g->ember_damage - (fire == g->ember ? fire->damage : 0);
     if (more > 0) damage += roundf(more * (g->by_structure ? 1 : fmaxf(0, 1 + stats(g)[DAMAGE] / 100)));
-    set_alight(e, damage, (int)fire->burn_time);
-    for (int n = 0; n < (int)stats(g)[BURNING_SPREAD]; n++) {       /* each jump starts from the last one */
-        if (!(e = next_to_burn(g, e->at))) return;
-        set_alight(e, damage, (int)fire->burn_time);
-    }
+    set_alight(e, damage, (int)fire->burn_time, (int)stats(g)[BURNING_SPREAD]);
+    g->lit = e->id;
 }
 
 static void run_burning(Game *g) {
     float quick = stats(g)[BURN_SPEED] / 100;
-    float seconds = g->pack->burn_seconds * fmaxf(0.1f, 1 - quick);     /* 20% faster means 20% less waiting */
+    float seconds = fmaxf(0.1f, g->pack->burn_seconds * (1 - quick));     /* 20% faster means 20% less waiting */
     for (int i = 0; i < MAX_ENEMIES; i++) {
         Enemy *e = &g->enemies[i];
         if (!targetable(e)) continue;
         e->slowed = fmaxf(0, e->slowed - g->pack->slow_fades * STEP);
         e->weak_left = cool(e->weak_left);
         if (e->burns <= 0) continue;
+        Enemy *next = e->spread > 0 ? next_to_burn(g, hurt_spot(g->pack, e)) : NULL;
+        if (next) {             /* jumps to one enemy that comes close, and can go on from there */
+            set_alight(next, e->burn_damage, e->burns, e->spread - 1);
+            e->spread = 0;
+        }
         e->burn_wait += STEP;
         if (e->burn_wait < seconds) continue;
         e->burn_wait = 0;
         e->burns--;
-        float extra = e->health * stats(g)[BURN_SHARE] / (is_boss(g, e) ? 1000 : 100) / fmaxf(1, g->endless / 5);
-        hit_enemy(g, e, (Blow){NULL, -1, e->burn_damage + extra, false, false, false, {0, 0}, true, false});
+        hit_enemy(g, e, (Blow){NULL, -1, e->burn_damage, false, false, false, {0, 0}, true, false});
     }
 }
 
@@ -138,7 +141,7 @@ void build(Game *g, Action type, const Weapon *w, Vec at) {
         if (luck(g) * (float)++count < 1) any = i;
     }
     if (spot < 0 || count >= (int)g->pack->most_built) spot = any;      /* a random old one makes room */
-    g->built[spot] = (Built){true, false, false, type, w, keep_inside(g, at, 50), type == DO_GARDEN ? structure_seconds(g, w) : 0, 0};
+    g->built[spot] = (Built){true, false, false, type, w, keep_inside(g, at, 50), type == DO_GARDEN ? luck(g) : 0, 0};       /* a garden's first fruit comes right away */
 }
 
 static Vec building_spot(Game *g, bool mine) {
@@ -161,11 +164,13 @@ static void turret_fire(Game *g, Built *t, const Enemy *target) {
     const Weapon *w = t->weapon;
     Vec to = sub(hurt_spot(g->pack, target), t->at);
     float aim = atan2f(to.y, to.x), stray = fmaxf(0, 1 - w->accuracy) * g->pack->worst_spread * PI / 180;
-    int shots = (int)w->shots;
+    int shots = (int)w->shots + (int)stats(g)[PROJECTILES];
+    bool around = w->shots > 3;
+    if (!around) stray += 0.1f * fmaxf(0, stats(g)[PROJECTILES]);
     t->faces_left = to.x < 0;
     for (int n = 0; n < shots; n++) {
         bool crit = stats(g)[STRUCTURE_CRITS] > 0 && luck(g) < stats(g)[CRIT] / 100;
-        float angle = shots > 3 ? aim + 2 * PI * (float)n / (float)shots : aim + between(g, -stray, stray);
+        float angle = around ? aim + 2 * PI * (float)n / (float)shots : aim + between(g, -stray, stray);
         Bullet *b = add_bullet(g, w, add(t->at, (Vec){0, -20}), angle, run_power_damage(g->run, w, STRUCTURE) * (crit ? w->crit_damage : 1), crit);
         if (!b) return;
         b->structure = true;
@@ -180,10 +185,12 @@ static float mine_size(const Weapon *w) {
     return 1;
 }
 
-/* Turrets go for enemies first, then trees if they can see them. */
+/* Turrets go for whatever is nearest, trees too if they can see them (game wiki). */
 static Enemy *turret_target(Game *g, const Built *t) {
+    float far;
+    if (t->weapon->hits_trees > 0) return nearest_edge(g, t->at, 0, t->weapon->max_range, &far);
     Enemy *e = nearest(g, t->at, t->weapon->max_range, NULL, 0);
-    return e && (t->weapon->hits_trees > 0 || g->pack->kinds[e->kind].is_tree <= 0) ? e : NULL;
+    return e && g->pack->kinds[e->kind].is_tree <= 0 ? e : NULL;
 }
 
 /* Whether you or an enemy stand on it. The plate is a lying pill shape. */
@@ -210,7 +217,7 @@ static void run_built(Game *g) {
         if (t->wait > 0) continue;
         if (t->type == DO_GARDEN) {
             drop(g, FRUIT, add(t->at, (Vec){0, 40}), 1);
-            t->wait = structure_seconds(g, w);
+            t->wait = structure_seconds(g, w) * between(g, 1 - g->pack->turret_luck, 1 + g->pack->turret_luck);
         } else if (t->type == DO_MEDIC) {
             if (g->health >= (float)run_max_hp(g->run) || !within(t->at, g->at, w->max_range)) continue;
             heal(g, (int)run_power_damage(g->run, w, STRUCTURE));
@@ -250,16 +257,11 @@ static Enemy *random_enemy(Game *g) {
 static void act(Game *g, const Power *w, Enemy *e, Vec at) {
     const Weapon *arms = w->weapon >= 0 ? &g->pack->weapons[w->weapon] : NULL;
     switch ((Action)w->action) {
-        case DO_STRIKE:
-            e = w->trigger == ON_DODGE ? nearest(g, g->at, 400, NULL, 0) : random_enemy(g);
-            if (e) hit_enemy(g, e, (Blow){NULL, -1, fmaxf(1, roundf(w->amount * stats(g)[w->of])), false, false, false, {0, 0}, false, false});
-            break;
         case DO_HEAL: heal(g, (int)w->amount); break;
         case DO_GOLD: run_gain(g->run, (int)w->amount); break;
         case DO_EXPLODE: {
             bool crit = luck(g) < run_weapon_crit(g->run, arms);
-            Blast *b = add_blast(g, at, w->amount, run_power_damage(g->run, arms, BLAST) * (crit ? arms->crit_damage : 1), crit, 0);
-            if (b) b->quiet = w->trigger == ON_KILL || w->trigger == ON_FRUIT;      /* Rip and Tear, Spicy Sauce (wiki) */
+            add_blast(g, at, w->amount, run_power_damage(g->run, arms, BLAST) * (crit ? arms->crit_damage : 1), crit, 0);
             break;
         }
         case DO_SHOOT: case DO_SLOW_SHOT: shoot_around(g, arms, at, (int)w->amount, e, w->of > 0, w->action == DO_SLOW_SHOT); break;
@@ -269,15 +271,49 @@ static void act(Game *g, const Power *w, Enemy *e, Vec at) {
     }
 }
 
+/* Rip and Tear, Spicy Sauce and Glutton: all copies make one roll and one blast,
+   which sets off no "on hit" items (game wiki). */
+static void merged_blast(Game *g, Trigger trigger, Vec at) {
+    const Power *first = NULL;
+    float share = 0, damage = 0, size = 0;
+    for (int i = 0; i < g->power_count; i++) {
+        const Power *w = g->powers[i].power;
+        if (w->trigger != (int)trigger || w->action != DO_EXPLODE || w->weapon < 0) continue;
+        if (!first) first = w;
+        share += w->chance * (float)g->powers[i].copies;
+        damage += run_power_damage(g->run, &g->pack->weapons[w->weapon], BLAST) * (float)g->powers[i].copies;
+        size = fmaxf(size, w->amount);
+    }
+    if (!first || !chance(g, share)) return;
+    const Weapon *arms = &g->pack->weapons[first->weapon];
+    bool crit = luck(g) < run_weapon_crit(g->run, arms);
+    Blast *b = add_blast(g, at, size, damage * (crit ? arms->crit_damage : 1), crit, 0);
+    if (b) b->quiet = true;
+}
+
+/* e: the enemy that was hit or killed, or whose attack you dodged */
 void powers_fire(Game *g, Trigger trigger, Enemy *e, Vec at) {
+    bool merges = trigger == ON_KILL || trigger == ON_FRUIT;
+    float strike = 0;
     if (g->chain >= MOST_CHAINED) return;
     g->chain++;
     for (int i = 0; i < g->power_count; i++) {
         const Power *w = g->powers[i].power;
-        if (w->trigger != (int)trigger) continue;
+        if (w->trigger != (int)trigger || (merges && w->action == DO_EXPLODE)) continue;
         if (w->action == DO_BURN) {         /* four 25% chances make a sure 100% (wiki) */
             if (chance(g, w->chance * (float)g->powers[i].copies)) act(g, w, e, at);
-        } else for (int n = 0; n < g->powers[i].copies; n++) if (chance(g, w->chance)) act(g, w, e, at);
+        } else for (int n = 0; n < g->powers[i].copies; n++) {
+            if (!chance(g, w->chance)) continue;
+            if (w->action == DO_STRIKE) strike += fmaxf(1, floorf(w->amount * stats(g)[w->of] + 0.001f));
+            else act(g, w, e, at);
+        }
+    }
+    if (merges) merged_blast(g, trigger, at);
+    /* Cyberball, Riposte and so on: everything that worked adds up to one hit. */
+    strike = roundf(strike * (1 + stats(g)[DAMAGE] / 100));
+    if (strike > 0) {
+        Enemy *victim = trigger == ON_DODGE ? e : random_enemy(g);
+        if (victim && targetable(victim)) hit_enemy(g, victim, (Blow){NULL, -1, strike, false, false, false, {0, 0}, false, false});
     }
     g->chain--;
 }
@@ -293,12 +329,19 @@ float powers_strike(Game *g, Enemy *e, const Blow *blow) {
     float boost = blow->structure ? run_power_damage(g->run, w, STRUCTURE_BLAST) / run_power_damage(g->run, w, STRUCTURE) : run_blast_boost(g->run, w);
     for (int i = 0; i < w->perks.power_count; i++) {
         const Power *power = &w->perks.powers[i];
-        if (power->trigger != ON_STRIKE || !chance(g, power->chance)) continue;
+        if (power->trigger != ON_STRIKE) continue;
         if (power->action == DO_EXPLODE) {
-            add_blast(g, hurt_spot(g->pack, e), power->amount, blow->damage * boost, blow->crit, w->melee ? 0 : e->id);
-            if (!w->melee) stronger = boost;
-            g->no_push = true;
-        } else if (power->action == DO_ONE_SHOT) { if (!is_boss(g, e)) stronger = 1e6f; }
+            /* The explosion takes the place of the hit itself. Melee weapons get a
+               second try, for a blast that only reaches the others (game wiki). */
+            for (int n = 0; n < (w->melee ? 2 : 1); n++) {
+                if (!chance(g, power->chance)) continue;
+                add_blast(g, hurt_spot(g->pack, e), power->amount, blow->damage * boost, blow->crit, e->id);
+                if (n == 0) { stronger = boost; g->no_push = true; }
+            }
+            continue;
+        }
+        if (!chance(g, power->chance)) continue;
+        if (power->action == DO_ONE_SHOT) { if (!is_boss(g, e)) stronger = 1e6f; }
         else if (power->action == DO_SLOW) {
             if (power->amount > 0) slow(e, clamp(power->amount * stats(g)[power->of] / 100, 0, 0.9f) * e->speed);
             else powers_slow_around(g, e->at, w);
@@ -312,7 +355,7 @@ float powers_strike(Game *g, Enemy *e, const Blow *blow) {
 
 void powers_kill(Game *g, Enemy *e, const Blow *blow) {
     bool tree = g->pack->kinds[e->kind].is_tree > 0;
-    if (blow->crit && blow->slot >= 0) {
+    if (blow->crit) {          /* pets and explosions count too (game wiki) */
         if (chance(g, stats(g)[CRIT_KILL_HEAL] / 100)) heal(g, 1);
         if (chance(g, stats(g)[CRIT_KILL_GOLD] / 100)) run_gain(g->run, 1);
     }
@@ -362,7 +405,6 @@ void powers_start(Game *g) {
         for (int n = 0; copies > 0 && n < k->power_count; n++) {
             const Power *w = &k->powers[n];
             if (weapon && w->trigger != AT_START) continue;     /* handled where it hits and kills */
-            if (w->trigger == ON_FRUIT) g->wants_fruit = true;
             if (w->action == DO_PET) pets_add(g, k, w, copies * (int)w->amount);
             if (w->action == DO_PET || w->action == DO_PET_ARMS) continue;
             if (g->power_count < MAX_ACTIVE) {
@@ -376,10 +418,7 @@ void powers_start(Game *g) {
             if (w->trigger != AT_START) continue;           /* the first landmine is there at the start too */
             for (int c = 0; c < copies * (int)clamp(w->amount, 1, 8); c++) act(g, w, NULL, building_spot(g, w->action == DO_MINE));
         }
-        for (int n = 0; copies > 0 && n < k->bonus_count; n++) {
-            if (k->bonuses[n].when == FULL_FRUIT) g->wants_fruit = true;
-            if (k->bonuses[n].when == TIMED) g->has_timed = true;
-        }
+        for (int n = 0; copies > 0 && n < k->bonus_count; n++) if (k->bonuses[n].when == TIMED) g->has_timed = true;
     }
     look_around(g);
 }

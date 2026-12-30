@@ -112,7 +112,7 @@ static float counted(const Run *r, const float *stats, int of) {
         case MATERIALS: return (float)r->materials;
         case ENEMIES: return (float)r->live.enemies;
         case BURNING: return (float)r->live.burning;
-        case MISSING_HEALTH: return r->live.fighting ? floorf((1 - r->live.health) * 100 + 0.01f) : 0;
+        case MISSING_HEALTH: return r->live.fighting ? roundf((1 - r->live.health) * 100) : 0;
         case STRUCTURES: return (float)r->live.structures;
         case TREES: return (float)r->live.trees;
         case PETS:
@@ -130,7 +130,7 @@ static float counted(const Run *r, const float *stats, int of) {
 
 void run_refresh(Run *r) {
     const Pack *p = r->pack;
-    float *s = r->stats, gains[LEVELS] = {0}, other_gains = 0, before[STAT_COUNT];
+    float *s = r->stats, gains[STAT_COUNT] = {0}, extra[STAT_COUNT], before[STAT_COUNT];
     bool is_set[STAT_COUNT] = {0};
     Hands hands = look_at_hands(r);
     memcpy(s, r->earned, sizeof r->stats);
@@ -152,28 +152,29 @@ void run_refresh(Run *r) {
             case PER_WEAPON: s[b->stat] += amount * (float)r->weapon_count; break;
             case PER_TOP_WEAPON: s[b->stat] += amount * (float)hands.top; break;
             case PER_LOW_WEAPON: s[b->stat] += amount * (float)hands.low; break;
-            case GAINS: if (b->stat < LEVELS) gains[b->stat] += amount; else if (b->stat == BLAST_DAMAGE) other_gains += amount; break;
+            case GAINS: gains[b->stat] += amount; break;
             case PER_ITEM: s[b->stat] += amount * floorf((float)r->owned[b->of] / b->every); break;
             case SCALES: if (b->stat < LEVELS) r->scales[b->stat] += amount; break;
         }
     }
     add_class_bonuses(r);
-    for (int i = 0; i < LEVELS; i++) s[i] *= r->gains[i] = fmaxf(0, 1 + gains[i] / 100);
-    s[BLAST_DAMAGE] *= fmaxf(0, 1 + other_gains / 100);
+    for (int i = 0; i < STAT_COUNT; i++) s[i] *= r->gains[i] = fmaxf(0, 1 + gains[i] / 100);
     s[MAX_HP] += p->base_max_hp;
     memcpy(r->basic, s, sizeof r->basic);
 
-    for (int i = 0; i < STAT_COUNT; i++) s[i] += r->now[i];
+    /* Points that last a while, or that count something, are changed by "modifications" too (game wiki). */
+    memcpy(extra, r->now, sizeof extra);
     bool low = r->live.fighting && r->live.health < 0.5f;
     EACH_BONUS(r, b, copies)
         if ((b->when == WHILE_STILL && r->live.fighting && r->live.still) || (b->when == LOW_HEALTH && low) ||
-            (b->when == WHILE_MOVING && r->live.fighting && !r->live.still)) s[b->stat] += b->amount * (float)copies;
+            (b->when == WHILE_MOVING && r->live.fighting && !r->live.still)) extra[b->stat] += b->amount * (float)copies;
+    for (int i = 0; i < STAT_COUNT; i++) s[i] += extra[i] * r->gains[i];
     memcpy(before, s, sizeof before);       /* so bonuses that count each other don't run away */
     EACH_BONUS(r, b, copies) {
         if (b->when != PER_STAT && b->when != PER_BASIC_STAT) continue;
         if (b->every == 0) continue;
         float times = floorf(counted(r, b->when == PER_STAT ? before : r->basic, b->of) / b->every);
-        if (times > 0) s[b->stat] += b->amount * times * (float)copies;
+        if (times > 0) s[b->stat] += b->amount * times * (float)copies * r->gains[b->stat];
     }
     for (int i = 0; i < LEVELS; i++) if (r->capped[i] && i != MAX_HP) s[i] = fminf(s[i], r->caps[i]);
     if (s[ONE_HIT] > 0) s[MAX_HP] = 1;
@@ -204,20 +205,23 @@ static float scaled(const Run *r, const Weapon *w) {
     return total;
 }
 
+/* Damage loses its fraction before any % is added, and again after (game wiki). */
+static float with_percent(float flat, float percent) {
+    return fmaxf(1, roundf(fmaxf(1, floorf(flat + 0.001f)) * (1 + percent / 100)));
+}
+
 /* With Beast Master, a pet grows with four damage stats instead of one. */
 float run_pet_damage(const Run *r, const Weapon *w, PowerKind kind) {
     static const int all[] = {MELEE, RANGED, ELEMENTAL, ENGINEERING};
-    float plain = run_power_damage(r, w, kind), total = scaled(r, w), more = total;
-    if (r->stats[PET_SCALING] <= 0 || !w->scaling_count) return plain;
-    for (int i = 0; i < 4; i++) {
+    float more = scaled(r, w), percent = r->stats[DAMAGE];         /* pets that are structures use both (codex) */
+    if (kind == BLAST || kind == STRUCTURE_BLAST) percent += r->stats[BLAST_DAMAGE];
+    if (kind == STRUCTURE || kind == STRUCTURE_BLAST) percent += r->stats[STRUCTURE_DAMAGE];
+    for (int i = 0; i < 4 && r->stats[PET_SCALING] > 0 && w->scaling_count; i++) {
         bool has = false;
         for (int n = 0; n < w->scaling_count; n++) has |= w->scaling[n].stat == all[i];
         if (!has) more += r->stats[all[i]] * w->scaling[0].amount;
     }
-    float percent = kind == STRUCTURE ? r->stats[STRUCTURE_DAMAGE] : r->stats[DAMAGE];
-    if (kind == BLAST || kind == STRUCTURE_BLAST) percent += r->stats[BLAST_DAMAGE];
-    if (kind == STRUCTURE_BLAST) percent += r->stats[STRUCTURE_DAMAGE];
-    return fmaxf(1, roundf(more * (1 + percent / 100)));
+    return with_percent(more, percent);
 }
 
 int run_weapon_damage(const Run *r, const Weapon *w) {
@@ -226,8 +230,7 @@ int run_weapon_damage(const Run *r, const Weapon *w) {
     if (w->stacks > 0)
         for (int i = 0, seen = 0; i < r->weapon_count; i++)
             if (r->pack->weapons[r->weapons[i]].family == w->family && seen++) total += w->stacks;
-    total = roundf(total * (1 + (r->stats[DAMAGE] + class_bonus(r, w, CLASS_PERCENT)) / 100));
-    return total < 1 ? 1 : (int)total;
+    return (int)with_percent(total, r->stats[DAMAGE] + class_bonus(r, w, CLASS_PERCENT));
 }
 
 /* As the in-game codex says: % Damage counts for explosions, burning and
@@ -237,7 +240,7 @@ float run_power_damage(const Run *r, const Weapon *w, PowerKind kind) {
     float percent = kind == STRUCTURE ? 0 : r->stats[DAMAGE];
     if (kind == BLAST || kind == STRUCTURE_BLAST) percent += r->stats[BLAST_DAMAGE];
     if (kind == STRUCTURE || kind == STRUCTURE_BLAST) percent += r->stats[STRUCTURE_DAMAGE];
-    return fmaxf(1, roundf(scaled(r, w) * (1 + percent / 100)));
+    return with_percent(scaled(r, w), percent);
 }
 
 float run_blast_boost(const Run *r, const Weapon *w) {
@@ -333,7 +336,7 @@ void run_earn_now(Run *r, When when) {
 /* Fruit eaten at full health: some characters and items turn it into stats. */
 void run_eat_when_full(Run *r) {
     EACH_BONUS(r, b, copies)
-        if (b->when == FULL_FRUIT && r->fruit_gains < (int)b->every * copies) r->earned[b->stat] += b->amount * (float)copies;
+        if (b->when == FULL_FRUIT && (float)r->fruit_gains * b->amount < b->every)      /* so much for each copy */ r->earned[b->stat] += b->amount * (float)copies;
     r->fruit_gains++;
     run_refresh(r);
 }
@@ -357,8 +360,8 @@ void run_half_wave(Run *r) {
         if (b->when != HALF_WAVE) continue;
         float have = truncf(r->basic[b->stat]);
         if (have <= 0) continue;
-        moved[b->stat] -= have;
-        moved[b->of] += truncf(have * b->amount * (float)copies * r->gains[b->of]);
+        moved[b->stat] -= have / fmaxf(0.01f, r->gains[b->stat]);
+        moved[b->of] += truncf(have * b->amount * (float)copies);
     }
     for (int i = 0; i < STAT_COUNT; i++) r->now[i] += moved[i];
     run_refresh(r);
@@ -399,9 +402,11 @@ void run_begin_wave(Run *r) {
     run_refresh(r);
 }
 
+/* The order matters here, and follows the game wiki. */
 void run_finish_wave(Run *r, int left_on_ground, int *harvested) {
     r->bag += left_on_ground;
-    run_gain(r, (int)((float)r->live.enemies * r->stats[PACIFIST] / 100) + (int)((float)r->live.trees * r->stats[CRYPTID]));
+    earn(r, r->earned, WAVE_END);
+    run_refresh(r);
     float health = 0;
     EACH_BONUS(r, b, copies) {              /* Demon: some of your materials become Max HP */
         if (b->when != SWAP_MATERIALS) continue;
@@ -411,16 +416,19 @@ void run_finish_wave(Run *r, int left_on_ground, int *harvested) {
         else r->earned[b->stat] += b->amount * (float)bundles;
     }
     r->earned[MAX_HP] += health;
-    int harvest = (int)r->stats[HARVESTING];
-    *harvested = harvest;
-    if (harvest > 0) {
-        run_gain(r, harvest);
-        if (r->wave < r->pack->wave_count) r->earned[HARVESTING] += ceilf((float)harvest * (0.05f + r->stats[HARVESTING_GROWTH] / 100));
-        else if (r->wave > r->pack->wave_count) r->earned[HARVESTING] -= ceilf((float)harvest * r->pack->endless_harvesting / 100);
-    } else r->materials = r->materials + harvest < 0 ? 0 : r->materials + harvest;
-    earn(r, r->earned, WAVE_END);
+    run_refresh(r);
+    *harvested = (int)r->stats[HARVESTING];
+    int income = *harvested + (int)((float)r->live.enemies * r->stats[PACIFIST] / 100) + (int)((float)r->live.trees * r->stats[CRYPTID]);
+    if (income > 0) run_gain(r, income);
+    else r->materials = r->materials + income < 0 ? 0 : r->materials + income;
     memset(r->now, 0, sizeof r->now);
     memset(&r->live, 0, sizeof r->live);
+    run_refresh(r);
+    /* Harvesting grows last, without what only counted for this wave. */
+    float harvest = truncf(r->stats[HARVESTING]);
+    if (harvest <= 0) return;
+    if (r->wave <= r->pack->wave_count) r->earned[HARVESTING] += ceilf(harvest * (0.05f + r->stats[HARVESTING_GROWTH] / 100) - 0.001f);
+    else r->earned[HARVESTING] -= ceilf(harvest * r->pack->endless_harvesting / 100 - 0.001f);
     run_refresh(r);
 }
 
@@ -874,7 +882,7 @@ static void plan_nightmare(Run *r) {
     if (d->fog) r->fog |= 1u << foggy;
     for (int n = 0, tries = 0; d->fog && n < 2 && tries < 99; tries++) {
         int wave = 11 + pick(r, 9);
-        if (!(r->fog >> wave & 1)) { r->fog |= 1u << wave; n++; }
+        if (!(r->fog >> wave & 1) && run_special(r, wave) < 0) { r->fog |= 1u << wave; n++; }
     }
     for (int i = 0; d->hail && i < 4; i++) {
         int wave;

@@ -136,7 +136,7 @@ typedef struct {
     float area, on_target, in_ring, outward, one_direct, turns_art;     /* where shots appear */
     float is_long, ahead, hit_radius, hurts_after, hurts_for;
     float spot_a, spot_b, from_spots;                  /* shots that appear on two set sides of you */
-    float mid_charge, quick, spawns, windup;    /* used while charging; short wind-up; kind of enemy it makes */
+    float mid_charge, with_spawn, along_move, from_unit, spawns, windup, rest;    /* fired during a charge, or along with a spawn; spawns: kind of enemy it makes */
 } Attack;
 
 typedef struct {
@@ -145,7 +145,7 @@ typedef struct {
     bool stays_within;
     Attack attacks[3];
     int attack_count;
-    float below_health, after_seconds;  /* when an elite switches to this one */
+    float below_health, after_seconds, faster;  /* when an elite switches to this one */
 } Behavior;
 
 typedef struct {
@@ -156,11 +156,13 @@ typedef struct {
     float is_boss, is_tree, is_flying;
     float shoot_when_hit, heal, heal_per_wave, aura;
     float buff_every, buff_count, buff_health, buff_damage, buff_speed;
-    float hurry_every, hurry_speed, hurry_most, leaves_kind, leaves_count, orbit, hatches, loop_seconds, eats, eats_slower, eats_health;
+    float hurry_every, hurry_speed, hurry_most, leaves_kind, leaves_count, hatches, eats, eats_slower, eats_health;
+    float orbit[12], orbit_speed, orbit_radius, orbit_damage, orbit_growth;     /* shots that circle it, by distance */
+    int orbit_count;
     Circle hurt, hit;
     Vec center;
     int grown[2], grown_count;           /* pictures after eating */
-    Behavior behaviors[3];
+    Behavior behaviors[4];
     int behavior_count;
 } EnemyKind;
 

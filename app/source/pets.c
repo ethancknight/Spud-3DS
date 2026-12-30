@@ -94,17 +94,20 @@ static void bite(Game *g, Pet *p) {
         if (!targetable(e) || g->pack->kinds[e->kind].is_tree > 0) continue;
         if (!within(hurt_spot(g->pack, e), middle(p), facts(g, p)->hit + g->pack->kinds[e->kind].hurt.radius)) continue;
         bool crit = crits(g, w);
-        hit_enemy(g, e, (Blow){w, -1, run_pet_damage(g->run, w, SHOT) * (crit ? w->crit_damage : 1), crit, false, false, {1, 0}, false, true});
+        hit_enemy(g, e, (Blow){w, -1, run_pet_damage(g->run, w, SHOT) * (crit ? w->crit_damage : 1), crit, false, false, {0, 0}, false, true});
         p->wait = w->cooldown / 60;
     }
 }
 
 static void shoot(Game *g, Pet *p, const Weapon *w, float angle, bool structure) {
-    bool crit = !structure && crits(g, w);
+    bool crit = (!structure || g->run->stats[STRUCTURE_CRITS] > 0) && crits(g, w);
     Bullet *b = add_bullet(g, w, middle(p), angle, run_pet_damage(g->run, w, structure ? STRUCTURE : SHOT) * (crit ? w->crit_damage : 1), crit);
     if (!b) return;
     b->structure = structure;
     b->pet = !structure;
+    b->pierce += (int)g->run->stats[PIERCING];
+    b->bounce += (int)g->run->stats[BOUNCE];
+    if (p->type == CATLING_GUN) b->left = fmaxf(100, b->left + g->run->stats[RANGE]);
     if (w->sound_count) noise_add(g->noises, w->sounds[0], w->loudness * 0.6f);
 }
 
@@ -114,7 +117,8 @@ static void shoot_nearest(Game *g, Pet *p, float reach, bool structure, float se
     if (!e) return;
     Vec to = sub(hurt_spot(g->pack, e), middle(p));
     p->faces_left = to.x < 0;
-    shoot(g, p, p->arms, atan2f(to.y, to.x), structure);
+    float more = fmaxf(0, g->run->stats[PROJECTILES]) * 0.1f;
+    for (int n = 0; n < 1 + (int)g->run->stats[PROJECTILES] || n == 0; n++) shoot(g, p, p->arms, atan2f(to.y, to.x) + between(g, -more, more), structure);
     p->wait = seconds;
 }
 
@@ -197,8 +201,7 @@ static void gather(Game *g, Pet *p) {
 static void be_goat(Game *g, Pet *p) {
     const PetKind *k = facts(g, p);
     if (!p->down) { stroll(g, p); return; }
-    if (within(p->at, g->at, k->zone)) p->help += STEP;
-    else p->help = 0;
+    if (within(p->at, g->at, k->zone)) p->help += STEP;      /* what you did so far stays when you walk off */
     if (p->help < k->revive) return;
     p->down = false;
     p->help = 0;

@@ -19,7 +19,7 @@ from .image import Atlas, read_png, to_3ds
 from .project import FileRef, Resource
 from .sound import RATE, SoundError, read_wav, to_bytes
 
-VERSION = 7
+VERSION = 8
 TILE = 64                   # game units per ground tile
 MAX_GROUNDS = 8             # same as in pack.h
 SHARP_SHEETS = 6            # same as MAX_SHEETS in pack.h
@@ -56,8 +56,11 @@ OWN_RULES = {"enemy", "neutral", "looter", "fly", "horned_fly", "healer", "spawn
              "bloated_spawner", "corrupted_buffer", "infected_slasher_egg"} | ELITES
 # Extra attacks some elites use in each of their states (from the in-game codex).
 SHOOTS_1, SHOOTS_2 = "ChargingShootProjectilesBehavior", "ChargingShootProjectilesBehavior2"
-EXTRA_ATTACKS = {("rhino", 0): [SHOOTS_1], ("rhino", 1): [SHOOTS_1, SHOOTS_2], ("croc", 0): [SHOOTS_1],
-                 ("croc", 1): [SHOOTS_2], ("mantis", 1): [SHOOTS_1], ("mom", 1): ["SpawningShootingBehavior"]}
+EXTRA_ATTACKS = {("rhino", 0): [SHOOTS_1], ("rhino", 1): [SHOOTS_2], ("croc", 0): [SHOOTS_1],
+                 ("croc", 1): [SHOOTS_2], ("mantis", 1): [SHOOTS_1], ("lamprey", 0): [SHOOTS_1], ("mom", 1): ["SpawningShootingBehavior"]}
+# How much faster or slower they get in later states, and what isn't in the files as data (game wiki).
+STATE_SPEED = {("monk", 1): -50, ("monk", 2): 25, ("monk", 3): -50, ("gargoyle", 1): -25, ("gargoyle", 2): -40, ("invoker", 2): 150}
+RANDOM_AIM = {("mantis", 0)}
 PILLAR = "res://projectiles/pillar_enemy/sprites/bullet_pillar_0003.png"
 SOUND_EVENTS = {
     "pickup": ["res://items/materials/water_drop_drip_single_0%d.wav" % n for n in (1, 2, 3)],
@@ -611,23 +614,26 @@ class Pack:
             self.line("e", "hatches", 1)
 
         states = sorted({m["node"].split("/")[1] for m in enemy["movement"] if m["node"].startswith("States/")})
-        if states == ["State0", "State1", "State2"]:
-            states = states[:2]         # the Monk goes back and forth between these two
-            self.line("e", "loop_seconds", 10)
-        changes = self.state_changes(enemy["id"])
-        quick = "boss" in kinds or "elite" in kinds
         for number_, prefix in enumerate([""] + ["States/%s/" % name for name in states]):
             moves, attacks = self.plan(enemy, prefix)
             extra = EXTRA_ATTACKS.get((enemy["id"], number_), [])
             attacks += [a for name in extra for a in enemy["attacks"] if a["node"] == name]
-            windup = shapes.moments(self.project, enemy["source"], "shoot").get("shoot", [None])[0]
-            self.behavior(moves, attacks, spawns, quick, windup)
+            pose = shapes.moments(self.project, enemy["source"], "shoot")
+            windup, whole = pose.get("shoot", [None])[0], pose.get("length", [None])[0]
+            self.behavior(moves, attacks, spawns, windup, whole, (enemy["id"], number_) in RANDOM_AIM)
             if number_:
-                share, seconds = changes.get(number_, (0, self.settings.getfloat("enemies", "boss_change_seconds")))
-                self.line("e_state", share, seconds)
+                state = shapes.node(self.project, enemy["source"], prefix[:-1])
+                seconds = state.get("timer_start") or self.settings.getfloat("enemies", "boss_change_seconds")
+                self.line("e_state", float(state.get("hp_start") or 0), float(seconds), STATE_SPEED.get((enemy["id"], number_), 0))
         if rule == "predator":
-            self.line("e", "orbit", sum(1 for path in scene.nodes if path.startswith("Pivot/EnemyProjectile")
-                                        and "/" not in path[6:]))
+            pivot = shapes.node(self.project, enemy["source"], "Pivot")
+            self.line("e", "orbit_speed", float(pivot.get("rotation_speed") or 1.2))
+            self.line("e", "orbit_radius", shapes.circle(self.project, "res://projectiles/bullet_enemy/enemy_projectile.tscn", "Hitbox/Collision") or 17)
+            for path in [n for n in scene.nodes if n.startswith("Pivot/EnemyProjectile") and "/" not in n[6:]][:12]:
+                bullet = scene.nodes[path]
+                self.line("e", "orbit_damage", float(bullet.get("damage") or 1))
+                self.line("e", "orbit_growth", float(bullet.get("damage_increase_each_wave") or 0))
+                self.line("e_orbit", float(bullet.get("min_target_distance") or 250))
             self.pending.append(("orbit_art", self.sprite(ENEMY_BULLET)))
         return number
 
@@ -639,16 +645,7 @@ class Pack:
             self.extractor.enemy(FileRef(target, "PackedScene"), "spawned", target)
         return self.kind(stem(target))
 
-    def state_changes(self, enemy_id):
-        """When an elite changes its attacks, as told by its in-game description."""
-        name = {"mom": "MON"}.get(enemy_id, enemy_id.upper())      # the game's own spelling for Mom
-        text = self.extractor.names.get(name + "_BEHAVIOUR_DESCRIPTION", "")
-        found = {}
-        for number, share, seconds in re.findall(r"Mutation (\d)\s*\((?:(\d+)%\s*HP\s*/\s*)?(\d+)\s*sec", text):
-            found[int(number)] = (int(share or 0) / 100, int(seconds))
-        return found
-
-    def behavior(self, moves, attacks, spawns=None, quick=False, windup=None):
+    def behavior(self, moves, attacks, spawns=None, windup=None, whole=None, random_aim=False):
         move = moves[0] if moves else {"script": "movement_behavior.gd", "settings": {}}
         s = move["settings"]
         self.line("e_move", MOVES[stem(move["script"])], s.get("range_around_player", s.get("target_range", 0)),
@@ -680,12 +677,14 @@ class Pack:
                     self.line("a", "hurts_after", hurts[0])
                     self.line("a", "hurts_for", hurts[1])
                 if "slash" in scene:            # as long and thin as its picture, some start further out
-                    self.line("a", "long", 112)
+                    self.line("a", "long", 122)
                     self.line("a", "ahead", 165 if "slash_projectile_2" in scene else 0)
                 for name, setting in (("on_target", "spawn_projectiles_on_target"),
                                       ("in_ring", "projectile_spawn_only_on_borders"),
                                       ("outward", "shoot_away_from_unit"),
                                       ("one_direct", "atleast_one_projectile_on_target"),
+                                      ("along_move", "shoot_in_unit_direction"),
+                                      ("from_unit", "aim_from_unit"),
                                       ("turns_art", "rotate_projectile")):
                     if s.get(setting):
                         self.line("a", name, 1)
@@ -694,12 +693,15 @@ class Pack:
                     self.line("a", "spot_a", math.radians(spots[0]))
                     self.line("a", "spot_b", math.radians(spots[1]))
                     self.line("a", "from_spots", 1)
+                if random_aim:
+                    self.line("a", "random_direction", 1)
                 if attack["node"].startswith("ChargingShoot"):
                     self.line("a", "mid_charge", 1)
+                if attack["node"].startswith("SpawningShoot"):
+                    self.line("a", "with_spawn", 1)
             if windup:
                 self.line("a", "windup", windup)
-            if quick:
-                self.line("a", "quick", 1)
+                self.line("a", "rest", max(0, (whole or 0) - windup))
             if not s.get("max_range"):
                 self.line("a", "max_range", 99999)
             for name in ("cooldown", "max_cd_randomization", "min_range", "max_range", "attack_anim_speed",

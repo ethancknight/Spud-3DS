@@ -8,7 +8,6 @@
 #define ATTACKS_EXTRA 50
 #define SHOT_EXTRA 100
 #define WINDUP 0.8f             /* seconds an enemy winds up before attacking */
-#define QUICK_WINDUP 0.25f      /* bosses and elites barely do */
 
 /* ---- small helpers ---------------------------------------------------- */
 
@@ -21,6 +20,12 @@ static float turn_between(float from, float to) {
 static float after_armor(float damage, float armor) {
     float share = armor >= 0 ? 15 / (15 + armor) : 2 - 15 / (15 - armor);
     return fmaxf(1, roundf(damage * share));
+}
+
+/* Giant Belt and Greek Fire: part of the health an enemy still has. Much less
+   for bosses, and less and less in endless waves. */
+static float share_of_health(const Game *g, const Enemy *e, float percent) {
+    return floorf(e->health * percent / (g->pack->kinds[e->kind].is_boss > 0 ? 1000 : 100) / fmaxf(1, g->endless / 5) + 0.001f);
 }
 
 static float grown(const Game *g, float base, float per_wave) { return roundf(base + per_wave * (float)(g->run->wave - 1)); }
@@ -58,9 +63,17 @@ int game_enemy_count(const Game *g) {
     return count;
 }
 
-/* Elites and bosses that come early are weaker (in-game codex). */
+/* Elites and bosses that come early are weaker (game wiki). */
 static float early(const Game *g, float up_to_8, float up_to_12) {
     return g->run->wave <= 8 ? up_to_8 : g->run->wave <= 12 ? up_to_12 : 1;
+}
+
+static float next_wait(Game *g, const Attack *a) { return fmaxf(0, a->cooldown + between(g, -a->cooldown_spread, a->cooldown_spread)) / 60; }
+
+/* A full wait comes before the first attack too, some with a bit extra. */
+static void first_waits(Game *g, Enemy *e) {
+    const Behavior *b = &g->pack->kinds[e->kind].behaviors[e->state];
+    for (int a = 0; a < b->attack_count; a++) e->waits[a] = b->attacks[a].first_wait / 60 + next_wait(g, &b->attacks[a]);
 }
 
 static Enemy *spawn(Game *g, int kind_index, Vec at, float warning) {
@@ -83,13 +96,12 @@ static Enemy *spawn(Game *g, int kind_index, Vec at, float warning) {
         e->walk = luck(g) * 2 * PI;
         e->range = kind->behaviors[0].range + between(g, -1, 1) * kind->behaviors[0].range_spread;
         e->winding = -1;
-        e->power = kind->is_boss > 0 ? early(g, 0.75f, 0.75f) : 1;
+        e->power = kind->is_boss > 0 ? early(g, 1, 0.75f) : 1;
+        e->usual_speed = e->speed;
+        e->spin = kind->orbit_count ? (luck(g) < 0.5f ? -1.0f : 1.0f) : 0;
         e->aim = g->at;
         e->pulse = kind->buff_every;
-        for (int a = 0; a < kind->behaviors[0].attack_count; a++) {
-            const Attack *attack = &kind->behaviors[0].attacks[a];
-            e->waits[a] = kind->hatches > 0 ? attack->cooldown / 60 : attack->first_wait > 0 ? attack->first_wait / 60 : luck(g);
-        }
+        first_waits(g, e);
         e->at = keep_inside(g, at, fmaxf(24, kind->body));
         return e;
     }
@@ -98,12 +110,13 @@ static Enemy *spawn(Game *g, int kind_index, Vec at, float warning) {
 
 /* Only so many enemies fit. Past that, a random one makes room, without loot. */
 static void make_room(Game *g) {
-    int limit = run_wave_data(g->run, g->run->wave)->limit, seen = 0;
+    int limit = run_wave_data(g->run, g->run->wave)->limit, seen = 0, all = game_enemy_count(g), count = 0;
     bool weak = false;          /* the simplest enemies go first */
     Enemy *pick = NULL;
-    if (g->endless > 0) limit = limit * 7 / 5;
-    if (limit > MAX_ENEMIES - 4) limit = MAX_ENEMIES - 4;
-    if (game_enemy_count(g) < limit) return;
+    if (g->endless > 0) limit = limit * (134 + (int)fminf(10, (float)(g->run->wave - g->pack->wave_count))) / 100;
+    for (int i = 0; i < MAX_ENEMIES; i++)           /* bosses and trees don't count */
+        count += g->enemies[i].on && !(g->pack->kinds[g->enemies[i].kind].is_boss > 0) && !(g->pack->kinds[g->enemies[i].kind].is_tree > 0);
+    if (count < limit && all < MAX_ENEMIES - 4) return;
     for (int i = 0; i < MAX_ENEMIES; i++) {
         Enemy *e = &g->enemies[i];
         const EnemyKind *kind = &g->pack->kinds[e->kind];
@@ -232,7 +245,9 @@ void drop(Game *g, DropType type, Vec at, int value) {
     }
     /* Past 50 materials, new ones make an old one worth more instead. */
     if (type == MATERIAL && count >= (int)g->pack->most_on_ground) { g->drops[pick].value += value; return; }
+    for (int i = 0; free_slot < 0 && type != MATERIAL && type != FRUIT && i < MAX_DROPS; i++) if (g->drops[i].type == FRUIT) free_slot = i;
     if (free_slot < 0) return;
+    if (type == MATERIAL && g->run->bag > 0) { g->run->bag--; value++; }       /* one you missed last wave */
     at = keep_inside(g, add(at, (Vec){between(g, -28, 28), between(g, -28, 28)}), 16);
     bool pulled = type == MATERIAL && luck(g) * 100 < g->run->stats[MAGNET];
     g->drops[free_slot] = (Drop){true, pulled, type, at, 0, value};
@@ -247,23 +262,21 @@ static float pays(const Game *g) {
 }
 
 static void drop_loot(Game *g, const EnemyKind *kind, Vec at) {
-    float lucky = fmaxf(0, 1 + g->run->stats[LUCK] / 100) / (1 + g->endless);
-    float plenty = 1 + (g->run->stats[GOLD_DROPS] + (kind->is_tree > 0 ? 0 : g->run->stats[ENEMY_GOLD])) / 100;
-    bool usual = kind->is_boss <= 0 && kind->is_tree <= 0 && (int)(kind - g->pack->kinds) != g->pack->looter;
-    float materials = usual && luck(g) >= pays(g) ? 0 : kind->value * fmaxf(0, plenty);
+    const float *stats = g->run->stats;
+    bool tree = kind->is_tree > 0, sure = kind->always_drops > 0 || kind->is_boss > 0;
+    float lucky = fmaxf(0, 1 + stats[LUCK] / 100);
+    float plenty = fmaxf(0.5f, 1 + (stats[GOLD_DROPS] + (tree ? 0 : stats[ENEMY_GOLD])) / 100);
+    float materials = !tree && !sure && luck(g) >= pays(g) ? 0 : kind->value * plenty;
     int count = (int)materials + (luck(g) < materials - floorf(materials));
-    for (int n = 0; n < count; n++) {
-        int value = 1;
-        if (g->run->bag > 0) { g->run->bag--; value = 2; }
-        drop(g, MATERIAL, at, value);
-    }
+    for (int n = 0; n < count; n++) drop(g, MATERIAL, at, 1);
     if (kind->is_boss > 0 && g->endless <= 0) { drop(g, RED_CRATE, at, 1); return; }
     if (kind->never_drops > 0) return;
-    if (kind->always_drops <= 0 && luck(g) >= kind->drop_chance * lucky) {
-        if (kind->is_tree <= 0 && luck(g) * 100 < g->run->stats[FRUIT_DROPS] * lucky) drop(g, FRUIT, at, 1);
+    if (!sure && luck(g) >= fminf(1, kind->drop_chance * lucky) / (1 + g->endless)) {
+        if (!tree && luck(g) * 100 < stats[FRUIT_DROPS]) drop(g, FRUIT, at, 1);        /* Luck doesn't help this one (game wiki) */
         return;
     }
-    if (luck(g) < kind->crate_chance * lucky / (float)(1 + g->crates_dropped)) {
+    /* Loot aliens always carry a crate, but not in endless waves. */
+    if ((kind->crate_chance >= 1 && g->endless <= 0) || luck(g) < kind->crate_chance * lucky / (float)(1 + g->crates_dropped)) {
         g->crates_dropped++;
         drop(g, CRATE, at, 1);
     } else drop(g, FRUIT, at, 1);
@@ -278,12 +291,25 @@ void take_material(Game *g, int value, bool doubled) {
     if (g->run->level > level) effect(g, FX_LEVEL);
 }
 
+static float eaten(const Game *g, DropType type) {
+    const Pack *p = g->pack;
+    return fmaxf(0, (type == FRUIT ? p->fruit_heal : type == CRATE ? p->crate_heal : p->red_crate_heal) + g->run->stats[FRUIT_HEAL]);
+}
+
+static void open_later(Game *g, DropType type) {
+    if (type == CRATE) g->run->crates_waiting++;
+    else if (type == RED_CRATE) g->run->red_crates_waiting++;
+    else return;
+    g->run->materials += (int)g->run->stats[CRATE_GOLD];        /* gives no XP */
+}
+
 static void run_drops(Game *g) {
     const Pack *p = g->pack;
     for (int i = 0; i < MAX_DROPS; i++) {
         Drop *d = &g->drops[i];
         if (!d->on) continue;
-        bool wanted = d->type != FRUIT || g->wants_fruit || g->health < (float)run_max_hp(g->run);
+        /* Fruit and crates only fly to you when you're hurt. Otherwise, walk over them. */
+        bool wanted = d->type == MATERIAL || g->health < (float)run_max_hp(g->run) || within(d->at, add(g->at, p->player_center), p->touch_radius + p->player_body);
         if (wanted && within(d->at, g->at, p->attract_radius * fmaxf(0.2f, 1 + g->run->stats[PICKUP_RANGE] / 100))) d->pulled = true;
         if (!d->pulled) continue;
         Vec to = sub(add(g->at, p->player_center), d->at);
@@ -292,19 +318,12 @@ static void run_drops(Game *g) {
         if (far > p->touch_radius + step) { d->at = add(d->at, times(to, step / far)); continue; }
         d->on = false;
         if (d->type == MATERIAL) { take_material(g, d->value, luck(g) * 100 < g->run->stats[DOUBLE_CHANCE]); continue; }
-        int level = g->run->level;
-        float amount = d->type == FRUIT ? p->fruit_heal : d->type == CRATE ? p->crate_heal : p->red_crate_heal;
-        if (d->type != FRUIT) {
-            if (d->type == CRATE) g->run->crates_waiting++;
-            else g->run->red_crates_waiting++;
-            run_gain(g->run, (int)g->run->stats[CRATE_GOLD]);
-        }
+        open_later(g, d->type);
         effect(g, d->type == FRUIT ? FX_EAT : FX_PICKUP);
         /* Crates are consumables too, so they heal like fruit and set off the same items. */
         if (g->health >= (float)run_max_hp(g->run)) run_eat_when_full(g->run);
-        heal(g, (int)fmaxf(0, amount + g->run->stats[FRUIT_HEAL]));
         powers_fire(g, ON_FRUIT, NULL, g->at);
-        if (g->run->level > level) effect(g, FX_LEVEL);
+        heal(g, (int)eaten(g, d->type));
     }
 }
 
@@ -324,9 +343,13 @@ static void run_player(Game *g, Vec stick) {
     if (fabsf(stick.x) > 0.05f) g->faces_left = stick.x < 0;
     g->safe = cool(g->safe);
     g->steal_wait = cool(g->steal_wait);
-    if (stats[REGEN] > 0 && g->health < (float)run_max_hp(g->run)) {
-        g->regen_wait += STEP * (stats[LOW_REGEN] > 0 && g->health < (float)run_max_hp(g->run) / 2 ? 2 : 1);
-        if (g->regen_wait >= 5 / (1 + (stats[REGEN] - 1) / 2.25f)) { g->regen_wait = 0; heal(g, 1 + g->moths); }
+    float regen = floorf(stats[REGEN]);
+    if (regen > 0 && g->health < (float)run_max_hp(g->run)) {
+        g->regen_wait += STEP;
+        if (g->regen_wait >= 5 / (1 + (regen - 1) / 2.25f)) {
+            g->regen_wait = 0;
+            heal(g, 1 + g->moths + (stats[LOW_REGEN] > 0 && g->health < (float)run_max_hp(g->run) / 2));
+        }
     }
 }
 
@@ -339,33 +362,49 @@ static void lose_health(Game *g, float damage) {
     g->phase_time = 0;
 }
 
-/* Damage from your own items. It can't be dodged and gives no protection. */
-void hurt_yourself(Game *g, float damage) { if (g->phase == FIGHTING) lose_health(g, damage); }
+/* Losing health starts the wait for the next regenerated point again, and sets
+   off everything that reacts to being hurt. */
+static void feel_it(Game *g, float damage) {
+    g->unhurt = g->regen_wait = 0;
+    lose_health(g, damage);
+    if (g->phase != FIGHTING) return;
+    run_earn_now(g->run, WHEN_HURT);
+    powers_fire(g, ON_HURT, NULL, g->at);
+}
+
+/* Damage from your own items. It can't be dodged and gives no protection, but a
+   shield stops it and items react to it (game wiki). */
+void hurt_yourself(Game *g, float damage) {
+    if (g->phase != FIGHTING) return;
+    if (g->shields > 0) g->shields--;
+    else feel_it(g, damage);
+}
 
 /* Endless waves give less time to recover. */
 static void protect(Game *g, float seconds) { g->safe = seconds / fmaxf(1, g->endless); }
 
-/* Returns true if the hit reached the player, dodged or not. */
-static bool hurt_player(Game *g, float damage) {
+static Enemy *enemy_by_id(Game *g, int id) {
+    for (int i = 0; i < MAX_ENEMIES; i++) if (g->enemies[i].on && g->enemies[i].id == id) return &g->enemies[i];
+    return NULL;
+}
+
+/* from: the id of the enemy that did it. Returns true if the hit reached the player, dodged or not. */
+static bool hurt_player(Game *g, float damage, int from) {
     const float *stats = g->run->stats;
     if (g->phase != FIGHTING || g->safe > 0 || damage <= 0) return false;
     const Pack *p = g->pack;
     if (luck(g) * 100 < fminf(stats[DODGE_CAP], stats[DODGE])) {
         protect(g, p->safe_shortest);
         run_earn_now(g->run, WHEN_DODGING);
-        powers_fire(g, ON_DODGE, NULL, g->at);
+        powers_fire(g, ON_DODGE, enemy_by_id(g, from), g->at);
         return true;
     }
-    if (g->shields > 0) { g->shields--; protect(g, p->safe_longest); return true; }
+    if (g->shields > 0) { g->shields--; protect(g, p->safe_shortest); return true; }
     damage = after_armor(damage, stats[ARMOR]);
     /* Bigger hits protect you for longer, within limits. */
     protect(g, clamp(p->safe_longest * damage / (float)run_max_hp(g->run) / p->safe_full_share, p->safe_shortest, p->safe_longest));
-    g->unhurt = 0;
     effect(g, FX_OUCH);
-    lose_health(g, damage);
-    if (g->phase != FIGHTING) return true;
-    run_earn_now(g->run, WHEN_HURT);
-    powers_fire(g, ON_HURT, NULL, g->at);
+    feel_it(g, damage);
     return true;
 }
 
@@ -403,17 +442,20 @@ void hit_enemy(Game *g, Enemy *e, Blow blow) {
     const EnemyKind *kind = &p->kinds[e->kind];
     bool boss = kind->is_boss > 0, tree = kind->is_tree > 0;
     g->no_push = false;
+    g->lit = 0;
     float damage = blow.damage * powers_strike(g, e, &blow);
     if (!e->on) return;                 /* a power already finished it */
-    if (boss) damage *= 1 + stats[BOSS_DAMAGE] / 100;
-    if (blow.crit) damage += e->health * stats[GIANT_CRITS] / (boss ? 1000 : 100) / fmaxf(1, g->endless / 5);
+    if (boss && stats[BOSS_DAMAGE] > 0) damage = floorf(damage * (1 + stats[BOSS_DAMAGE] / 100) + 0.001f);
     if (tree && stats[WEAK_TREES] > 0) damage = fmaxf(damage, e->health);
     if (e->weak_left > 0) damage *= 1 + stats[CHILLED_DAMAGE] / 100;
     if (stats[CHILLED_DAMAGE] > 0 && !e->was_weak && (blow.fire || is_elemental(blow.weapon))) {
         e->was_weak = true;
         e->weak_left = stats[CHILLED_SECONDS];
     }
-    damage = fminf(after_armor(damage, kind->armor), 99999);
+    damage = blow.fire ? roundf(damage) : after_armor(damage, kind->armor);
+    if (blow.crit) damage += share_of_health(g, e, stats[GIANT_CRITS]);
+    if (blow.fire || g->lit == e->id) damage += share_of_health(g, e, stats[BURN_SHARE]);
+    damage = fminf(damage, 99999);
     e->health -= damage;
     e->flash = 0.12f;
     e->hurried = 0;
@@ -744,39 +786,31 @@ static void enemy_shoot(Game *g, const Enemy *e, const Attack *a) {
     const Pack *p = g->pack;
     const EnemyKind *kind = &p->kinds[e->kind];
     Vec from = add(e->at, kind->center), player = add(e->aim, p->player_center);
-    Vec middle = a->on_target > 0 ? e->aim : from, to = sub(player, from);
+    Vec middle = a->on_target > 0 ? e->aim : from;
     int count = (int)clamp(a->count, 1, 60);
-    bool in_place = a->speed <= 0, ring = count > 2 && a->spread <= 0 && a->area <= 0;
-    float aim = a->any_direction > 0 ? luck(g) * 2 * PI : atan2f(to.y, to.x), start = luck(g) * 2 * PI;
-    if (a->mid_charge > 0 && e->charge_left > 0) aim = atan2f(e->charge.y, e->charge.x);
+    bool in_place = a->speed <= 0;
+    float start = luck(g) * 2 * PI;
     for (int n = 0, slot = 0; n < count; n++) {
         while (slot < MAX_SHOTS && g->shots[slot].on) slot++;
         if (slot == MAX_SHOTS) return;
-        float angle = aim, share = count > 1 ? 2 * (float)n / (float)(count - 1) - 1 : 0;
+        float way = start + 2 * PI * (float)n / (float)count, share = count > 1 ? 2 * (float)n / (float)(count - 1) - 1 : 0;
         Vec at = middle;
-        if (a->area > 0) {
-            float way = a->in_ring > 0 ? start + 2 * PI * (float)n / (float)count : luck(g) * 2 * PI;
-            float far = a->area / 2 * (a->in_ring > 0 ? 1 : sqrtf(luck(g)));
-            if (a->one_direct > 0 && n == 0) far = 0;
-            at = add(middle, times(along(way), far));
-            if (a->outward > 0) angle = way;
-            else if (in_place) angle = way + PI / 2;
-        }
-        if (a->from_spots > 0) {
-            Vec side = along(n % 2 ? a->spot_b : a->spot_a);
-            at = add(middle, times(side, a->area));
-            angle = atan2f(-side.y, -side.x);
-        } else if (ring) angle += 2 * PI * (float)n / (float)count;
-        else if (a->mid_charge > 0 && count == 2) angle += n ? PI / 2 : -PI / 2;     /* out to both sides */
-        else if (a->even > 0) angle += a->spread * share;
-        else angle += between(g, -a->spread, a->spread);
+        if (a->from_spots > 0) at = add(middle, times(along(n % 2 ? a->spot_b : a->spot_a), a->area));
+        else if (a->in_ring > 0) at = add(middle, times(along(way), a->area / 2));
+        else if (a->area > 0 && !(a->one_direct > 0 && n == 0))
+            at = add(middle, (Vec){between(g, -0.5f, 0.5f) * a->area, between(g, -0.5f, 0.5f) * a->area});
+        /* Most head from where they appear to whoever it hunts, or to the middle of their circle. */
+        Vec to = sub(a->on_target > 0 ? middle : player, a->from_unit > 0 ? from : at);
+        float angle = a->outward > 0 ? way : a->any_direction > 0 || dot(to, to) < 1 ? luck(g) * 2 * PI :
+                      a->along_move > 0 && e->charge_left > 0 ? atan2f(e->charge.y, e->charge.x) : atan2f(to.y, to.x);
+        angle += a->even > 0 ? a->spread * share : between(g, -a->spread, a->spread);
         float damage = roundf(grown(g, a->damage, a->damage_per_wave) * strength(g, e));
         Shot *s = &g->shots[slot];
         *s = (Shot){true, a->turns_art > 0 || !in_place, a->sprite, e->id, 
                     add(at, times(along(angle), a->ahead)), times(along(angle), a->speed), damage, 0, 0, angle, a->is_long,
                     a->hit_radius > 0 ? a->hit_radius : SHOT_RADIUS, false, {0, 0}, {0, 0}, 0};
         s->delay = a->hurts_after;
-        s->left = in_place ? a->hurts_for > 0 ? a->hurts_for : 0.5f : 4;
+        s->left = a->hurts_for > 0 ? a->hurts_for : in_place ? 0.5f : 4;
     }
 }
 
@@ -791,17 +825,17 @@ static void run_shots(Game *g) {
     for (int i = 0; i < MAX_SHOTS; i++) {
         Shot *s = &g->shots[i];
         if (!s->on) continue;
+        s->at = add(s->at, times(s->speed, STEP));         /* some move while they can't hurt yet */
         if (s->delay > 0) { s->delay -= STEP; continue; }
-        s->at = add(s->at, times(s->speed, STEP));
         s->left -= STEP;
         if (s->hail) {
             s->age += STEP;
             s->at = add(s->at, times((Vec){s->sway.x * cosf(s->age * s->sway_speed.x), s->sway.y * cosf(s->age * s->sway_speed.y)}, STEP));
-            if (s->left <= 0 || (shot_touches(g, s) && hurt_player(g, s->damage)) || pets_block(g, s->at, s->radius)) s->on = false;
+            if (s->left <= 0 || (shot_touches(g, s) && hurt_player(g, s->damage, s->owner)) || pets_block(g, s->at, s->radius)) s->on = false;
             continue;
         }
         if (s->left <= 0 || s->at.x < 0 || s->at.y < 0 || s->at.x > g->zone_w || s->at.y > g->zone_h) s->on = false;
-        else if (shot_touches(g, s) && hurt_player(g, s->damage)) s->on = false;
+        else if (shot_touches(g, s) && hurt_player(g, s->damage, s->owner)) s->on = false;
         else if (g->pet_count && (pets_take_hit(g, s->at, s->radius) || (s->is_long <= 0 && pets_block(g, s->at, s->radius)))) s->on = false;
     }
 }
@@ -857,10 +891,11 @@ static Vec wanted_step(Game *g, Enemy *e, const Behavior *b) {
         case CIRCLE:
             e->goal_wait = cool(e->goal_wait);
             if (e->goal_wait <= 0 || within(e->at, e->goal, 24)) {
+                float near = b->range + between(g, -b->range_spread, b->range_spread);
                 e->goal = b->move == WANDER ? (Vec){luck(g) * g->zone_w, luck(g) * g->zone_h}
-                                            : add(e->aim, times(along(luck(g) * 2 * PI), e->range));
+                                            : add(e->aim, (Vec){between(g, -near, near), between(g, -near, near)});
                 e->goal = keep_inside(g, e->goal, 60);
-                e->goal_wait = b->move == WANDER ? 5 : 2;
+                e->goal_wait = 5;           /* only counts when something is in its way */
             }
             to = sub(e->goal, e->at);
             break;
@@ -874,24 +909,28 @@ static Vec wanted_step(Game *g, Enemy *e, const Behavior *b) {
     return far > 8 ? times(to, 1 / far) : (Vec){0, 0};
 }
 
-static void release(Game *g, Enemy *e, const Attack *a) {
-    if (a->type == CHARGE) {
-        Vec to = sub(e->aim, e->at);
-        e->charge = times(to, a->charge_speed / fmaxf(1, length(to)));
+static void release(Game *g, Enemy *e, const Behavior *b, const Attack *a) {
+    if (a->type == CHARGE) {            /* on top of its own speed */
+        e->charge = times(e->charge, a->charge_speed + e->speed);
         e->charge_left = a->charge_time;
+        for (int i = 0; i < b->attack_count; i++) if (b->attacks[i].mid_charge > 0) e->waits[i] = 0;
     } else if (a->type == SHOOT) enemy_shoot(g, e, a);
     else {
-        for (int n = 0; n < (int)a->count; n++) {
+        bool hatches = g->pack->kinds[e->kind].hatches > 0;
+        float count = hatches ? a->count : a->count * fmaxf(0, 1 + g->run->stats[CROWD] / 100);
+        count = floorf(count) + (luck(g) < count - floorf(count));
+        for (int n = 0; n < (int)count; n++) {
             make_room(g);
-            Vec at = add(e->at, times(along(luck(g) * 2 * PI), a->area > 0 ? sqrtf(luck(g)) * a->area : 10));
-            spawn(g, (int)a->spawns, at, a->area > 0 ? g->pack->warning_seconds : 0);
+            float near = a->area > 0 ? a->area / 2 : 7;
+            spawn(g, (int)a->spawns, add(e->at, (Vec){between(g, -near, near), between(g, -near, near)}), a->area > 0 ? g->pack->warning_seconds : 0);
         }
-        if (g->pack->kinds[e->kind].hatches > 0) e->on = false;
+        for (int i = 0; i < b->attack_count; i++) if (b->attacks[i].with_spawn > 0) enemy_shoot(g, e, &b->attacks[i]);
+        if (hatches) e->on = false;
     }
 }
 
 /* How long the enemy's own attack animation takes before it lets go. */
-static float windup_time(const Attack *a) { return (a->windup > 0 ? a->windup : a->quick > 0 ? QUICK_WINDUP : WINDUP) / a->hurry; }
+static float windup_time(const Attack *a) { return (a->windup > 0 ? a->windup : WINDUP) / a->hurry; }
 
 /* Counts down, winds up and starts attacks. */
 static void run_attacks(Game *g, Enemy *e, const Behavior *b) {
@@ -901,45 +940,46 @@ static void run_attacks(Game *g, Enemy *e, const Behavior *b) {
         const Attack *a = &b->attacks[e->winding];
         e->windup -= STEP;
         if (e->windup > 0) return;
-        e->waits[e->winding] = fmaxf(0, a->cooldown + between(g, -a->cooldown_spread, a->cooldown_spread)) / 60;
-        if (a->quick > 0) e->waits[e->winding] = fmaxf(0, e->waits[e->winding] - windup_time(a));
+        e->waits[e->winding] = next_wait(g, a) + a->rest / a->hurry;       /* its pose ends a bit later */
         e->winding = -1;
-        release(g, e, a);
+        release(g, e, b, a);
         return;
     }
     for (int i = 0; i < b->attack_count; i++) {
         const Attack *a = &b->attacks[i];
-        if (g->pack->kinds[e->kind].shoot_when_hit > 0) continue;       /* only shoots when hit */
+        if (g->pack->kinds[e->kind].shoot_when_hit > 0 || a->with_spawn > 0) continue;      /* some only shoot when hit */
+        if (charging != (a->mid_charge > 0)) continue;      /* the wait for the next charge starts when this one ends */
         e->waits[i] = cool(e->waits[i]);
-        if (e->waits[i] > 0 || charging != (a->mid_charge > 0) || far < a->near || far > a->far) continue;
-        if (a->mid_charge > 0) {        /* no wind-up: it goes along with the charge */
-            release(g, e, a);
-            e->waits[i] = fmaxf(0.15f, a->cooldown / 60);
+        if (e->waits[i] > 0 || far < a->near || far > a->far) continue;
+        if (charging) {                 /* no wind-up: it goes along with the charge */
+            enemy_shoot(g, e, a);
+            e->waits[i] = fmaxf(0.25f, next_wait(g, a));
             continue;
         }
         e->winding = i;
         e->windup = windup_time(a);
+        Vec to = sub(e->aim, e->at);
+        if (a->type == CHARGE) e->charge = times(to, 1 / fmaxf(1, length(to)));     /* the way is set before it goes */
         return;
     }
 }
 
-/* Bosses and elites change how they fight as they lose health or time passes. */
+/* Bosses and elites change how they fight as they lose health or time passes.
+   That's looked at once a second, and never goes back (game wiki). */
 static void change_state(Game *g, Enemy *e, const EnemyKind *kind) {
-    int next = e->state + 1;
-    e->state_age += STEP;
-    if (next < kind->behavior_count) {
-        const Behavior *b = &kind->behaviors[next];
-        if (e->health >= e->max_health * b->below_health && e->age < b->after_seconds) return;
-        if (kind->loop_seconds > 0 && e->state > 0 && e->state_age < b->after_seconds - kind->behaviors[1].after_seconds) return;
-    } else if (kind->loop_seconds > 0 && e->state_age >= kind->loop_seconds) next = 1;
-    else return;
+    if (floorf(e->age) <= floorf(e->age - STEP)) return;
+    int next = e->state;
+    for (int i = e->state + 1; i < kind->behavior_count; i++)
+        if (e->health <= e->max_health * kind->behaviors[i].below_health || e->age >= kind->behaviors[i].after_seconds) next = i;
+    if (next == e->state) return;
+    const Behavior *b = &kind->behaviors[next];
     e->state = next;
-    e->state_age = 0;
     e->winding = -1;
     e->charge_left = 0;
     e->goal_wait = 0;
-    e->range = kind->behaviors[next].range + between(g, -1, 1) * kind->behaviors[next].range_spread;
-    for (int a = 0; a < 3; a++) e->waits[a] = 0.4f;
+    e->speed = e->usual_speed * (1 + b->faster / 100);
+    e->range = b->range + between(g, -1, 1) * b->range_spread;
+    first_waits(g, e);
 }
 
 static void run_specials(Game *g, Enemy *e, const EnemyKind *kind) {
@@ -1000,10 +1040,10 @@ static void run_specials(Game *g, Enemy *e, const EnemyKind *kind) {
     }
 }
 
+/* One line of shots that turns around a boss, and grows out at first. */
 Vec game_orbit_spot(const Game *g, const Enemy *e, int index) {
-    float angle = e->age * 1.3f + 2 * PI * (float)(index % ORBIT_ARMS) / ORBIT_ARMS;
-    float far = 110 + 60 * (float)(index / ORBIT_ARMS);
-    return add(add(e->at, g->pack->kinds[e->kind].hit.at), times(along(angle), far));
+    const EnemyKind *kind = &g->pack->kinds[e->kind];
+    return add(add(e->at, kind->hit.at), times(along(e->spin), fminf(kind->orbit[index], e->age * 100)));
 }
 
 /* How far a body at this spot reaches into the others near it. */
@@ -1112,11 +1152,13 @@ static void run_enemies(Game *g) {
         float damage = grown(g, kind->damage, kind->damage_per_wave) * strength(g, e);
         if (shoved && e->push.x != 0) {}
         else if (touches_player(g, add(e->at, kind->hit.at), kind->hit.radius)) {
-            if (hurt_player(g, roundf(damage))) slow(e, fmaxf(200, e->speed * 0.8f));
+            if (hurt_player(g, roundf(damage), e->id)) slow(e, fmaxf(200, e->speed * 0.8f));
         }
         else if (g->pet_count) pets_take_hit(g, add(e->at, kind->hit.at), kind->hit.radius);
-        for (int n = 0; e->state == 0 && n < (int)kind->orbit; n++)
-            if (touches_player(g, game_orbit_spot(g, e, n), SHOT_RADIUS)) hurt_player(g, roundf(damage));
+        if (kind->orbit_count) e->spin += (e->spin < 0 ? -1.0f : 1.0f) * kind->orbit_speed * (e->state ? 1.25f : 1) * STEP;
+        for (int n = 0; n < kind->orbit_count; n++)
+            if (touches_player(g, game_orbit_spot(g, e, n), kind->orbit_radius))
+                hurt_player(g, roundf(grown(g, kind->orbit_damage, kind->orbit_growth) * strength(g, e)), e->id);
     }
 }
 
@@ -1133,12 +1175,11 @@ static void run_popups(Game *g) {
 /* ---- the wave -------------------------------------------------------------------------- */
 
 static void clear_wave(Game *g) {
-    int left = 0;
+    int left = 0, left_over[RED_CRATE + 1] = {0};
     for (int i = 0; i < MAX_DROPS; i++) {
         if (!g->drops[i].on) continue;
         if (g->drops[i].type == MATERIAL) left += g->drops[i].value;
-        if (g->drops[i].type == CRATE) g->run->crates_waiting++;
-        if (g->drops[i].type == RED_CRATE) g->run->red_crates_waiting++;
+        else left_over[g->drops[i].type]++;
     }
     memset(g->drops, 0, sizeof g->drops);
     memset(g->enemies, 0, sizeof g->enemies);
@@ -1154,6 +1195,12 @@ static void clear_wave(Game *g) {
     g->run->live.enemies += g->sent_away;       /* Pacifist is paid for these too */
     int level = g->run->level;
     run_finish_wave(g->run, left, &g->harvested);
+    for (int type = FRUIT; type <= RED_CRATE; type++)       /* what's left of these flies to you */
+        for (int n = 0; n < left_over[type]; n++) {
+            open_later(g, (DropType)type);
+            if (g->health >= (float)run_max_hp(g->run)) run_eat_when_full(g->run);
+            else if (g->run->stats[NO_HEAL] <= 0) g->health += eaten(g, (DropType)type);
+        }
     if (g->run->level > level) effect(g, FX_LEVEL);
     g->phase = CLEARED;
     g->phase_time = 0;
@@ -1263,7 +1310,7 @@ void game_step(Game *g, Vec stick) {
     g->most_health = most;
     if (g->phase != FIGHTING) return;
     bool gone = g->last_wave && g->real_bosses > 0;
-    for (int i = 0; i < g->real_bosses; i++) gone &= g->bosses[i] < 0;
+    for (int i = 0; i < g->real_bosses + g->elites; i++) gone &= g->bosses[i] < 0;
     if (gone && !g->boss_gone) {
         g->boss_gone = g->run->beaten = true;
         for (int i = 0; g->run->endless && i < 6; i++) {        /* endless runs play the last wave to its end */

@@ -37,7 +37,7 @@ function enemyNumbers(e, wave, danger) {
   let health = grown(e.health, e.moreHealth) * (1 + d.health / 100), damage = grown(e.damage, e.moreDamage) * (1 + d.damage / 100);
   if (e.boss) {
     health *= wave === 20 && d.two ? 0.75 : wave <= 8 ? 0.5 : wave <= 12 ? 0.75 : 1;
-    if (wave <= 12) damage *= 0.75;
+    if (wave > 8 && wave <= 12) damage *= 0.75;
   }
   return [Math.max(1, round(health)), round(damage)];
 }

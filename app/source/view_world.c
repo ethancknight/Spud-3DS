@@ -92,7 +92,7 @@ static void draw_enemy(const Game *g, const Camera *c, const Enemy *e) {
     if (e->flash > 0) tint = (Color){255, 110, 110, 255};
     art(g->pack, c, e->meals && kind->grown_count == 2 ? kind->grown[e->meals - 1] : kind->sprite, (Vec){e->at.x + kind->center.x, e->at.y + kind->center.y},
         e->faces_left, 1 - bob, 1 + bob, 0, tint);
-    for (int i = 0; e->state == 0 && i < (int)kind->orbit; i++)
+    for (int i = 0; i < kind->orbit_count; i++)
         if (g->pack->spr_orbit >= 0) art(g->pack, c, g->pack->spr_orbit, game_orbit_spot(g, e, i), false, 1, 1, 0, WHITE);
 }
 
