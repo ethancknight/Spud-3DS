@@ -3,9 +3,9 @@
 Turns a decompiled copy of **your own** Brotato into data for a 3DS program.
 Nothing from Brotato is stored in this tool.
 
-## Make the 3DS version
+## INSTALLATION
 
-PLACEHOLDER TEXT
+PLACEHOLDER
 
 ## HOME Menu shortcut
 
