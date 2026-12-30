@@ -69,9 +69,6 @@ The game saves by itself at the start of each wave and when a crate, level-up or
 shop opens. Leaving in the middle of a wave means playing that wave again. There
 is one saved run, and a new run replaces it. It's gone once you die or win.
 
-Finish your run before you run `build.sh` with new settings or a new version: a
-saved run only opens with the `data.pak` it was made with. Your best results stay.
-
 ## What isn't in
 
 - The paid DLC content
@@ -82,26 +79,6 @@ Numbers come from your files, including hit sizes, attack timing and the size of
 explosions. Rules that aren't in the files as data (how long a hit protects you,
 how hard knockback pushes and so on) follow the in-game codex and the public
 wiki, or are my own picks. Those are in `settings.ini`.
-
-## Comparing with the PC game
-
-`bash build.sh` also writes two files to `output`:
-
-- `compare.html`: open it in a browser, pick a wave and Danger level, and hold it
-  next to the PC game. It lists enemy health, prices, rarity chances, weapon
-  speeds and more, with the same formulas as the 3DS version
-- `unused.txt`: settings in your files that the 3DS version doesn't use. If the
-  PC game gets an update, look here first
-
-## Just the report
-
-`bash check.sh` writes:
-
-- `output/report.txt`: what was found, and what needs 3DS code
-- `output/gamedata.json`: all the stats, items, enemies and waves
-
-DLC files ship with the base game even if you don't own the DLC, so they are
-left out unless you ask for one you own: `bash check.sh --dlc abyssal_terrors`
 
 ## Files
 
