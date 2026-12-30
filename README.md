@@ -1,30 +1,11 @@
 # Brotato to 3DS converter
 
 Turns a decompiled copy of **your own** Brotato into data for a 3DS program.
-Nothing from Brotato is stored in this tool. The `output` folder does hold data
-from your copy, so keep that folder to yourself.
+Nothing from Brotato is stored in this tool.
 
 ## Make the 3DS version
 
-1. Open the devkitPro MSYS2 terminal.
-2. `cd /c/devkitPro/Projects/brotato-converter`
-3. `bash build.sh`
-4. Copy the `3ds` folder from `output/sdcard` to the root of your SD card.
-5. Start **Spud** from the Homebrew Launcher, or from the HOME Menu with the
-   shortcut below.
-
-If it says Python is missing, run `pacman -S --needed python` first.
-
-`../brotato-full` is read and never changed. The 3DS program (`spud.3dsx`) holds
-no Brotato content. All of it is in `data.pak`, made from your copy.
-
-To change zoom, shop odds, volume and so on, edit `settings.ini` and
-run `bash build.sh` again.
-
-The music comes from your copy too and takes about 45 MB on the SD card.
-`music_volume = 0` in `settings.ini` leaves it out.
-
-`sharp.pak` (about 12 MB) is the art for high resolution.
+PLACEHOLDER TEXT
 
 ## HOME Menu shortcut
 
