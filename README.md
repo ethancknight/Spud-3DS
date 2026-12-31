@@ -13,7 +13,9 @@ Installation:
 - Use GDRE Tools to decompile your steam installation
 of brotato. After exporting, it will give you a folder 
 literally titled "brotato" with all of brotatos assets 
-and data. Do not modify this folder. 
+and data. Do not modify this folder.
+-- Drag your EXE of brotato into GDRE tools. Once it finishes,
+  select "export" 
 - Run the installer from the releases page. Point it 
 to your decompiled brotato folder. 
 - The installer will output a folder titled "3ds". The 
