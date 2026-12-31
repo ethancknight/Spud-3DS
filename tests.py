@@ -9,6 +9,7 @@ import zlib
 
 import builder
 import convert
+from converter.goals import KINDS as GOAL_KINDS, Goals
 from converter.effects import (ACTIONS, CLASS_FIELDS, COUNTED, EXTRAS, STATS, TRIGGERS, WHENS, Effects,
                                Unsupported)
 from converter.godot_text import ParseError, parse
@@ -206,9 +207,40 @@ class EffectTests(unittest.TestCase):
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app", "source", "pack.h"), encoding="utf-8") as handle:
             header = re.sub(r"/\*.*?\*/", "", handle.read(), flags=re.S)
         for last, python in (("StatId", STATS + EXTRAS + [0]), ("When", WHENS + [0]), ("Counted", COUNTED + [0]),
-                             ("ClassField", CLASS_FIELDS), ("Trigger", TRIGGERS + [0]), ("Action", ACTIONS + [0])):
+                             ("ClassField", CLASS_FIELDS), ("Trigger", TRIGGERS + [0]), ("Action", ACTIONS + [0]), ("GoalKind", GOAL_KINDS + [0])):
             body = re.search(r"typedef enum \{([^}]*)\} %s;" % last, header).group(1)
             self.assertEqual(len([n for n in body.split(",") if n.strip()]), len(python), last)
+
+
+class Challenges(unittest.TestCase):
+    NAMES = {"CHAL_SURVIVOR_DESC": "Kill [color=#fff]{0}[/color] enemies", "CHAL_STAT_DESC": "Reach {0} {1}", "STAT_DODGE": "% Dodge",
+             "CHAL_CHARACTER_DESC": "Win a run with {0}", "CHAL_JELLYSHIELD_DESC": "Get hit by 3 shots", "CHAL_NEW_DESC": "Do {0} flips",
+             "CHAL_ITEM_DESC": "Get {0} {2}", "CHAL_SCAVENGER_DESC": "Get {0} different tier {2} items"}
+    TABLES = {"items": {"item_hat": {"label": "Hat", "name": "ITEM_HAT"}}, "weapons": {},
+              "characters": {"character_old": {"label": "Old", "name": "CHARACTER_OLD"}}}
+
+    def read(self, key, **more):
+        row = {"id": key, "label": "Name {0}", "reward": {"ref": "item_hat", "table": "items"}, "value": 1}
+        goals = Goals({key: dict(row, **more)}, self.TABLES, self.NAMES)
+        return goals.found[0] if goals.found else goals.unknown
+
+    def test_numbers_and_text(self):
+        goal = self.read("chal_survivor_2", description="CHAL_SURVIVOR_DESC", value=2000)
+        self.assertEqual((GOAL_KINDS[goal["kind"]], goal["first"], goal["name"], goal["text"]), ("kills", 2000, "Name 2", "Kill 2000 enemies"))
+        goal = self.read("chal_x", description="CHAL_STAT_DESC", value=60, stat="stat_dodge")
+        self.assertEqual((GOAL_KINDS[goal["kind"]], goal["stat"], goal["text"]), ("stat", STATS.index("dodge"), "Reach +60% Dodge"))
+        self.assertEqual(self.read("chal_jellyshield")["first"], 3)         # the number is only in the text
+
+    def test_who_and_what_it_is_about(self):
+        self.assertEqual(self.read("chal_old", name="CHARACTER_OLD", description="CHAL_CHARACTER_DESC")["target"], "character_old")
+        goal = self.read("chal_y", description="CHAL_ITEM_DESC", value=2, number=7, additional_args=["ITEM_HAT"])
+        self.assertEqual((goal["target"], goal["text"]), ("item_hat", "Get 2 Hat"))
+        goal = self.read("chal_z", description="CHAL_SCAVENGER_DESC", value=10, additional_args=["IV"])
+        self.assertEqual((goal["first"], goal["second"], goal["text"]), (10, 3, "Get 10 different tier 4 items"))
+
+    def test_unknown_ones_are_left_out(self):
+        self.assertEqual(self.read("chal_new", description="CHAL_NEW_DESC"), ["Name {0}"])
+        self.assertEqual(self.read("chal_survivor_1", reward=None), [])     # its reward is DLC
 
 
 class WeaponNotes(unittest.TestCase):

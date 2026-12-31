@@ -5,7 +5,9 @@
 #define FACES_PER_ROW 9
 #define STARTERS_PER_ROW 6
 
-Box app_menu_box(const App *app, int i) { (void)app; return (Box){70, 26 + (float)i * 66, 180, 54}; }
+Box app_menu_box(const App *app, int i) { (void)app; return i == ON_UNLOCK ? (Box){8, 8, 40, 40} : (Box){70, 14 + (float)i * 54, 180, 46}; }
+Box app_unlock_box(const App *app, int i) { (void)app; return (Box){40, 104 + (float)i * 45, 240, 39}; }
+Box app_shelf_tab(int i) { return (Box){4 + (float)i * 105, 2, 102, 22}; }
 Box app_option_box(const App *app, int i) { (void)app; return i == ON_BACK ? (Box){90, 203, 140, 32} : (Box){8, 28 + (float)i * 37, 304, 33}; }
 Box app_option_control(int i) { return (Box){136, 28 + (float)i * 37, 172, 33}; }
 Box app_face_box(const App *app, int i) { (void)app; return (Box){5 + (float)(i % FACES_PER_ROW) * 35, 27 + (float)(i / FACES_PER_ROW) * 35, 32, 32}; }
@@ -65,6 +67,82 @@ static bool inside(Box box, const Input *in) {
            in->touch_y >= box.y && in->touch_y < box.y + box.h;
 }
 
+/* ---- unlocking --------------------------------------------------------------- */
+
+bool app_open(const App *app, int goal_number) { return goals_open(&app->progress, app->pack, goal_number); }
+
+/* A win on a harder level counts for the easier ones. */
+bool app_danger_open(const App *app, int level) { return app->progress.everything || level <= save_best_danger(&app->records) + 1; }
+bool app_endless_open(const App *app, int level) { return app->progress.everything || level <= save_best_danger(&app->records); }
+
+static void open_danger_screen(App *app);
+
+static int choice_goal(const App *app, int choice) {
+    const Character *c = &app->pack->characters[app->character];
+    return c->picks_items ? app->pack->items[c->choices[choice]].goal : app->pack->weapons[c->choices[choice]].goal;
+}
+
+/* Nobody is left without anything to start with. */
+bool app_choice_open(const App *app, int choice) {
+    bool any = false;
+    for (int i = 0; i < app->pack->characters[app->character].choice_count; i++) any |= app_open(app, choice_goal(app, i));
+    return !any || app_open(app, choice_goal(app, choice));
+}
+
+void app_goals_met(const App *app, int *done, int *all) {
+    *all = app->pack->goal_count;
+    *done = 0;
+    for (int i = 0; i < *all; i++) *done += goals_done(&app->progress, app->pack, i);
+}
+
+/* Looks for goals that were just reached. quiet: without telling the player. */
+static void look_for_goals(App *app, bool quiet) {
+    int fresh[NEWS];
+    bool playing = app->screen >= FIGHT && app->screen <= LOST_RUN;
+    int found = goals_look(&app->progress, app->pack, playing ? &app->run : NULL, &app->records, fresh, NEWS);
+    if (!found) return;
+    app->write_progress = true;
+    if (quiet) return;
+    if (!app->news_count) app->news_time = 0;
+    for (int i = 0; i < found && i < NEWS && app->news_count < NEWS; i++) app->news[app->news_count++] = fresh[i];
+    noise_effect(&app->noises, app->pack, FX_LEVEL, 0);
+}
+
+static void run_news(App *app) {
+    if (++app->look_wait >= 30) { app->look_wait = 0; look_for_goals(app, false); }     /* twice a second */
+    if (!app->news_count || (app->news_time += STEP) < NEWS_SECONDS) return;
+    app->news_time = 0;
+    app->news_count--;
+    memmove(app->news, app->news + 1, (size_t)app->news_count * sizeof app->news[0]);
+}
+
+/* ---- the collection ---------------------------------------------------------- */
+
+int app_shelf_pages(const App *app) { return app->shelf_count ? (app->shelf_count + SHELF_PLACES - 1) / SHELF_PLACES : 1; }
+
+int app_shelf_at(const App *app, int place) {
+    place += app->shelf_page * SHELF_PLACES;
+    return place < app->shelf_count ? app->shelf[place] : -1;
+}
+
+/* Items by rarity. Weapons once each, as their lowest tier. */
+static void fill_shelf(App *app, bool weapons) {
+    const Pack *p = app->pack;
+    app->weapon_shelf = weapons;
+    app->shelf_count = app->shelf_page = app->cursor = 0;
+    if (!weapons) {
+        for (int tier = 0; tier < 4; tier++)
+            for (int i = 0; i < p->item_count; i++) if (p->items[i].tier == tier) app->shelf[app->shelf_count++] = i;
+        return;
+    }
+    for (int i = 0; i < p->weapon_count; i++) {
+        bool lowest = p->weapons[i].tier >= 0;
+        for (int n = 0; lowest && n < p->weapon_count; n++)
+            lowest = p->weapons[n].family != p->weapons[i].family || p->weapons[n].tier < 0 || p->weapons[n].tier >= p->weapons[i].tier;
+        if (lowest) app->shelf[app->shelf_count++] = i;
+    }
+}
+
 static void show(App *app, Screen screen) {
     app->screen = screen;
     app->time = 0;
@@ -84,10 +162,13 @@ static void keep_run(App *app, Screen screen) {
 
 static void add_result(App *app, bool won) {
     const Run *run = &app->run;
+    app->best_before = save_best_danger(&app->records);
     int last = app->pack->wave_count, survived = run->wave > last ? run->wave - 1 : 0;
     save_result(&app->records, app->pack->characters[run->character].name, won && !app->counted, run->danger, survived);
     app->counted |= won;
-    app->write_records = true;
+    app->write_records = app->write_progress = true;
+    app->run.feats.won |= won;
+    look_for_goals(app, false);
 }
 
 /* Once the last bosses are dead, an endless run counts as won however it ends. */
@@ -103,6 +184,8 @@ static void end_run(App *app, bool won) {
 static void next_screen(App *app) {
     Run *run = &app->run;
     Screen next = SHOP;
+    look_for_goals(app, false);
+    app->write_progress = true;
     if (run->crates_waiting + run->red_crates_waiting > 0) {
         run_open_crate(run);
         next = CRATE_SCREEN;
@@ -131,13 +214,37 @@ void app_loaded(App *app, bool strong) {
     save_options_check(&app->options, app->pack, strong);
     app->has_saved = save_run_fits(&app->saved, app->pack);
     save_records_check(&app->records);
+    goals_check(&app->progress);
+    look_for_goals(app, true);      /* wins from before there was anything to unlock */
 }
 
 void app_keep(App *app) { if (app->screen == CRATE_SCREEN || app->screen == LEVEL_SCREEN || app->screen == SHOP) keep_run(app, app->screen); }
 
+/* One goal is about leaving in the last seconds of a wave and playing it again. */
+static const Goal *leaving_goal(const App *app) {
+    for (int i = 0; i < app->pack->goal_count; i++) if (app->pack->goals[i].kind == TRY_AGAIN) return &app->pack->goals[i];
+    return NULL;
+}
+
+static void leave_wave(App *app) {
+    const Goal *goal = leaving_goal(app);
+    const Game *g = &app->game;
+    app->progress.left_late = goal && g->phase == FIGHTING && app->run.wave >= goal->second && g->length - g->time <= (float)goal->first;
+    app->write_progress = true;
+}
+
+static void try_again(App *app) {
+    const Goal *goal = leaving_goal(app);
+    app->progress.left_late = false;
+    app->run.feats.came_back = goal && app->saved.screen == FIGHT;
+    app->write_progress = true;
+}
+
 static void go_on(App *app) {
     app->run = app->saved.run;
     app->run.pack = app->pack;
+    if (app->progress.left_late) try_again(app);
+    goals_prepare(&app->progress, &app->run);
     app->character = app->run.character;
     app->danger = app->run.danger;
     app->endless = app->run.endless;
@@ -186,7 +293,7 @@ static void options(App *app, const Input *in) {
     save_options(o);
     app->write_options = true;
     show(app, app->came_from);
-    app->cursor = app->screen == MENU ? 1 : 0;
+    app->cursor = app->screen == MENU ? ON_OPTIONS : 0;
     app->paused = app->screen == FIGHT;
 }
 
@@ -204,24 +311,94 @@ static bool browse(App *app, const Input *in, int count, int per_row, Box (*box)
 }
 
 static void menu(App *app, const Input *in) {
-    if (!browse(app, in, 3, 1, app_menu_box)) return;
-    if (app->cursor == 0) { show(app, TITLE); app->cursor = app->character; }
-    else if (app->cursor == 1) open_options(app);
+    Input rest = *in;
+    /* The little lock is up in the corner, left of everything else. */
+    if (in->left) app->cursor = ON_UNLOCK;
+    else if (app->cursor == ON_UNLOCK && (in->right || in->down || in->up)) app->cursor = ON_START;
+    else if (in->down) app->cursor = (app->cursor + 1) % ON_UNLOCK;
+    else if (in->up) app->cursor = (app->cursor + ON_UNLOCK - 1) % ON_UNLOCK;
+    rest.left = rest.right = rest.up = rest.down = false;
+    if (inside(app_menu_box(app, ON_UNLOCK), in)) app->cursor = ON_UNLOCK;      /* one touch is enough */
+    if (!browse(app, &rest, MENU_PLACES, 1, app_menu_box)) return;
+    if (app->cursor == ON_START) { show(app, TITLE); app->cursor = app->character; }
+    else if (app->cursor == ON_COLLECTION) { show(app, COLLECTION); fill_shelf(app, false); }
+    else if (app->cursor == ON_OPTIONS) open_options(app);
+    else if (app->cursor == ON_UNLOCK) { show(app, UNLOCK_SCREEN); app->cursor = ON_UNLOCK_BACK; app->asking = app->was_reset = false; }
     else app->quit = true;
+}
+
+/* Like the first time the game was started, but with the same options. */
+static void reset_progress(App *app) {
+    memset(&app->records, 0, sizeof app->records);
+    memset(&app->progress, 0, sizeof app->progress);
+    memset(&app->saved, 0, sizeof app->saved);
+    save_records_check(&app->records);
+    goals_check(&app->progress);
+    app->has_saved = app->write_run = app->endless = false;
+    app->character = app->danger = app->news_count = 0;
+    app->write_records = app->write_progress = app->erase_run = true;
+}
+
+static void unlock_menu(App *app, const Input *in) {
+    int first = app->asking ? ON_NO : ON_EVERYTHING;
+    bool chosen = in->a && app->time > 0.15f;
+    if (in->up && app->cursor > first) app->cursor--;
+    if (in->down && app->cursor < UNLOCK_PLACES - 1) app->cursor++;
+    for (int i = first; i < UNLOCK_PLACES; i++)
+        if (inside(app_unlock_box(app, i), in)) { app->cursor = i; chosen = app->time > 0.15f; }      /* one touch is enough */
+    if (app->asking) {
+        if (!chosen && !in->b) return;
+        if (chosen && app->cursor == ON_YES) { reset_progress(app); app->was_reset = true; }
+        app->asking = false;
+        app->cursor = app->was_reset ? ON_UNLOCK_BACK : ON_RESET;
+        app->time = 0;
+        ping(app);
+    } else if (chosen && app->cursor == ON_EVERYTHING) {
+        app->progress.everything = !app->progress.everything;
+        app->write_progress = true;
+        app->was_reset = false;
+        ping(app);
+    } else if (chosen && app->cursor == ON_RESET) {
+        app->asking = true;
+        app->was_reset = false;
+        app->cursor = ON_NO;
+        app->time = 0;
+    } else if (chosen || in->b) { show(app, MENU); app->cursor = ON_UNLOCK; }
+}
+
+static void turn_page(App *app, int way) {
+    int pages = app_shelf_pages(app);
+    app->shelf_page = (app->shelf_page + way + pages) % pages;
+    int left = app->shelf_count - app->shelf_page * SHELF_PLACES;
+    if (app->cursor >= left) app->cursor = left - 1;
+}
+
+static void collection(App *app, const Input *in) {
+    if (in->b || in->start) { show(app, MENU); app->cursor = ON_COLLECTION; return; }
+    for (int i = 0; i < 2; i++) if (inside(app_shelf_tab(i), in) && app->weapon_shelf != (i == 1)) { fill_shelf(app, i == 1); return; }
+    if (in->x) { fill_shelf(app, !app->weapon_shelf); return; }
+    if (in->y || inside(app_shelf_tab(2), in)) { turn_page(app, 1); return; }
+    int count = 0, column = app->cursor % FACES_PER_ROW;
+    while (count < SHELF_PLACES && app_shelf_at(app, count) >= 0) count++;
+    /* Walking off the side turns the page. */
+    if (app_shelf_pages(app) > 1 && in->left && column == 0) { app->cursor += FACES_PER_ROW - 1; turn_page(app, -1); return; }
+    if (app_shelf_pages(app) > 1 && in->right && (column == FACES_PER_ROW - 1 || app->cursor == count - 1)) { app->cursor -= column; turn_page(app, 1); return; }
+    browse(app, in, count, FACES_PER_ROW, app_face_box);
 }
 
 static void title(App *app, const Input *in) {
     if (in->b) { show(app, MENU); return; }
     if (app->has_saved && (in->x || inside((Box){0, 0, 320, 25}, in))) { go_on(app); return; }
     if (!browse(app, in, app->pack->character_count, FACES_PER_ROW, app_face_box)) return;
+    if (!app_open(app, app->pack->characters[app->cursor].goal)) return;       /* the top screen says how to unlock it */
     app->character = app->cursor;
     app->picked_count = 0;
     Run look;                   /* some characters can't hold weapons */
     run_start(&look, app->pack, app->character, NULL, 0, 0, 1);
     const Character *c = &app->pack->characters[app->character];
     bool armed = c->choice_count > 0 && (c->picks_items || run_slots(&look) > look.weapon_count);
-    show(app, armed ? WEAPON_SCREEN : DANGER_SCREEN);
-    if (!armed) app->cursor = app->danger;
+    if (armed) show(app, WEAPON_SCREEN);
+    else open_danger_screen(app);
 }
 
 static void choose_weapon(App *app, const Input *in) {
@@ -231,11 +408,16 @@ static void choose_weapon(App *app, const Input *in) {
         else { show(app, TITLE); app->cursor = app->character; }
         return;
     }
-    if (!browse(app, in, c->choice_count, starters_per_row(app), app_starter_box)) return;
+    if (!browse(app, in, c->choice_count, starters_per_row(app), app_starter_box) || !app_choice_open(app, app->cursor)) return;
     app->picked[app->picked_count++] = c->choices[app->cursor];
     ping(app);
     if (app->picked_count < c->picks) return;
+    open_danger_screen(app);
+}
+
+static void open_danger_screen(App *app) {
     show(app, DANGER_SCREEN);
+    while (app->danger > 0 && !app_danger_open(app, app->danger)) app->danger--;
     app->cursor = app->danger;
 }
 
@@ -246,17 +428,20 @@ static void danger(App *app, const Input *in) {
     if (in->up) at -= 2;
     if (in->down) at += 2;
     if (at >= 0 && at <= count) app->cursor = at;
-    if (in->x) app->endless = !app->endless;
-    bool go = in->a;
+    bool go = in->a, turn = in->x;
     for (int i = 0; i <= count; i++)
         if (inside(app_danger_box(app, i), in)) { go |= app->cursor == i || i == count; app->cursor = i; }
-    if (!go || app->time < 0.15f) return;
-    if (app->cursor == count) { app->endless = !app->endless; return; }
-    app->danger = app->cursor;
+    if (app->cursor < count) {
+        if (!app_danger_open(app, app->cursor)) return;     /* the top screen says how to open it */
+        app->danger = app->cursor;                          /* the endless button is about this one */
+    } else turn |= go && app->time > 0.15f;
+    if (turn && app_endless_open(app, app->danger)) app->endless = !app->endless;
+    if (!go || app->cursor == count || app->time < 0.15f) return;
     app->seed = app->seed * 1664525u + 1013904223u + (uint32_t)(app->time * 1000);
     run_start(&app->run, app->pack, app->character, app->picked, app->picked_count, app->danger, app->seed);
-    app->run.endless = app->endless;
-    app->counted = false;
+    app->run.endless = app->endless && app_endless_open(app, app->danger);
+    app->counted = app->progress.left_late = false;
+    goals_prepare(&app->progress, &app->run);
     start_fight(app);
 }
 
@@ -286,7 +471,7 @@ static void fight(App *app, const Input *in) {
         if (!app->paused) return;
     } else if (app->paused && !looking && in->select) { end_run(app, false); return; }
     else if (app->paused && !looking && in->x) { open_options(app); return; }
-    else if (app->paused && !looking && in->b) { show(app, TITLE); app->cursor = app->character; return; }
+    else if (app->paused && !looking && in->b) { leave_wave(app); show(app, TITLE); app->cursor = app->character; return; }
     look_at_things(app, in);
     if (app->paused) return;
     game_step(g, in->stick);
@@ -356,7 +541,7 @@ static void shop(App *app, const Input *in) {
         Offer *offer = &run->offers[at];
         if (act && run_buy(run, at)) ping(app);
         else if (in->x && run_ban(run, at)) ping(app);
-        else if (in->y && !offer->sold && offer->index >= 0) offer->locked = !offer->locked;
+        else if (in->y && !offer->sold && offer->index >= 0) { offer->locked = !offer->locked; run->feats.locked |= offer->locked; }
     } else if (at < ON_REROLL) {
         int slot = at - ON_WEAPON;
         if ((act && run_combine(run, slot)) || (in->x && run_recycle(run, slot))) ping(app);
@@ -364,7 +549,7 @@ static void shop(App *app, const Input *in) {
     } else if (at == ON_REROLL) {
         if (act && run_reroll(run)) ping(app);
     } else if (in->x && run_next_wave(run) <= app->pack->wave_count) {
-        run->endless = app->endless = !run->endless;
+        if (run->endless || app_endless_open(app, run->danger)) run->endless = app->endless = !run->endless;
     } else if (act) {
         run_leave_shop(run);
         start_fight(app);
@@ -373,9 +558,12 @@ static void shop(App *app, const Input *in) {
 
 void app_step(App *app, const Input *in) {
     app->time += STEP;
+    run_news(app);
     switch (app->screen) {
         case MENU: menu(app, in); break;
         case OPTIONS: options(app, in); break;
+        case COLLECTION: collection(app, in); break;
+        case UNLOCK_SCREEN: unlock_menu(app, in); break;
         case TITLE: title(app, in); break;
         case WEAPON_SCREEN: choose_weapon(app, in); break;
         case DANGER_SCREEN: danger(app, in); break;

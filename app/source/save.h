@@ -26,6 +26,7 @@ bool save_run_fits(const SavedRun *saved, const Pack *pack);
 
 void save_records_check(Records *records);          /* empties them if the file was damaged or missing */
 const Record *save_record(const Records *records, const char *character);       /* NULL if there is none */
+int save_best_danger(const Records *records);        /* the hardest level won with anyone, or -1 */
 void save_result(Records *records, const char *character, bool won, int danger, int endless_wave);
 
 #endif

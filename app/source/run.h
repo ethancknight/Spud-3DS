@@ -8,6 +8,19 @@
 
 typedef struct { bool weapon, sold, locked; int index, price; } Offer;   /* index is -1 if there was nothing to offer */
 
+/* Things that count over all your runs. Same order as the first GoalKinds. */
+#define TOTALS (TOTAL_JUICY + 1)
+
+/* What happened in this run, for unlocking things. goals.c looks at it. */
+typedef struct {
+    int fresh[TOTALS];              /* not added to the totals yet */
+    int eaten, recycled, best_blast, left_behind, trees_left;
+    int healed, burned, shot;       /* in this wave */
+    int end_health;                 /* after the last finished wave, or -1 */
+    float fastest_boss, best_regen, best_steal;     /* seconds it took to kill one */
+    bool locked, won, died, came_back;      /* locked: used a lock in the shop. came_back: left a wave late and played it again */
+} Feats;
+
 typedef struct {
     const Pack *pack;
     uint32_t seed;
@@ -46,6 +59,8 @@ typedef struct {
     int rerolls, level_rerolls;
     int bans;                       /* left to use */
     bool banned[MAX_ITEMS];
+    bool no_item[MAX_ITEMS], no_weapon[MAX_WEAPONS];        /* still locked when this run started */
+    Feats feats;
 } Run;
 
 float run_random(Run *run);                             /* 0 up to, not including, 1 */

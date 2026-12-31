@@ -68,7 +68,7 @@ def convert(folder, output, pack_file=None, dlc=(), character="character_well_ro
     with open(os.path.join(output, "report.txt"), "w", encoding="utf-8") as handle:
         handle.write(text)
     with open(os.path.join(output, "gamedata.json"), "w", encoding="utf-8") as handle:
-        json.dump(tidy(extractor.tables), handle, indent=1, ensure_ascii=False, allow_nan=False)
+        json.dump(tidy(dict(extractor.tables, challenges=extractor.challenges)), handle, indent=1, ensure_ascii=False, allow_nan=False)
 
     for name, rows in extractor.tables.items():
         say("  %4d %s" % (len(rows), name))

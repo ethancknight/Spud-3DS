@@ -13,13 +13,14 @@ import textwrap
 
 from .effects import PETS, IDS, STATS, Effects, Unsupported
 from . import shapes, shop
+from .goals import KINDS, Goals
 from .extract import stem
 from .godot_text import Call
 from .image import Atlas, read_png, to_3ds
 from .project import FileRef, Resource
 from .sound import RATE, SoundError, read_wav, to_bytes
 
-VERSION = 8
+VERSION = 9
 TILE = 64                   # game units per ground tile
 MAX_GROUNDS = 8             # same as in pack.h
 SHARP_SHEETS = 6            # same as MAX_SHEETS in pack.h
@@ -240,6 +241,7 @@ class Pack:
         self.goods("item", "items")
         self.goods("upgrade", "upgrades")
         self.characters()
+        self.goals()
         for _, made in sorted(self.hidden_made):        # in number order, after every real weapon
             self.lines += made
         self.waves()
@@ -379,6 +381,7 @@ class Pack:
 
     def weapons(self):
         usable, families = {}, {}
+        self.families = {}
         for key, gun in self.tables["weapons"].items():
             scene = gun["scene_info"]
             if scene and scene["sprite"]:
@@ -390,7 +393,7 @@ class Pack:
         for key in usable:
             gun = self.tables["weapons"][key]
             stats, scene = gun["stats"], gun["scene_info"]
-            family = families.setdefault(gun["weapon_id"], len(families))
+            family = self.families[key] = families.setdefault(gun["weapon_id"], len(families))
             better = gun["upgrades_into"]["ref"] if isinstance(gun["upgrades_into"], dict) else None
             melee, ready = gun["type"] == 0, key in effects
             self.line("weapon", family, gun["tier"] if ready else -1, gun["value"], usable.get(better, -1), melee,
@@ -484,7 +487,7 @@ class Pack:
                 self.line("c_no_upgrade", number_)
 
     def characters(self):
-        effects = self.understand("characters")
+        effects, self.hero_ids = self.understand("characters"), {}
         if self.character not in effects:
             raise PackError("The character '%s' can't be used." % self.character)
         for key in sorted(effects, key=lambda k: k != self.character):
@@ -496,6 +499,7 @@ class Pack:
             if None in gifts or None in held:
                 self.skipped.append("Character %s" % hero["label"])
                 continue
+            self.hero_ids[key] = len(self.hero_ids)
             self.line("character", self.icon(hero["icon"]), extras["picks"], hero["label"])
             self.perks(effects[key])
             self.shop_rules(hero)
@@ -512,6 +516,35 @@ class Pack:
             parts = [(UNIT + "potato.png", 0)] + [(p["sprite"], p["depth"]) for p in hero["item_appearances"] if p["sprite"]]
             for path, _ in sorted(parts, key=lambda p: p[1]):
                 self.line("c_part", self.sprite(path))
+
+    def goals(self):
+        """What has to be done to unlock things. Without a way to unlock it, something isn't locked."""
+        goals = Goals(self.extractor.challenges, self.tables, self.extractor.names)
+        numbers_, opened = {"items": self.item_ids, "characters": self.hero_ids, "weapons": self.families}, set()
+        for goal in goals.found:
+            table, key = goal["reward"]["table"], goal["reward"]["ref"]
+            family = self.families.get(key) if table == "weapons" else key
+            if key not in numbers_[table] or (table, family) in opened or self.tables[table][key].get("unlocked_by_default"):
+                continue
+            about = {"item": self.item_ids, "win_as": self.hero_ids}.get(KINDS[goal["kind"]], {})
+            needs = [self.item_ids.get(n) for n in goal["needs"]]
+            if (goal["target"] != -1 and goal["target"] not in about) or None in needs:
+                goals.unknown.append(goal["name"])
+                continue
+            opened.add((table, family))
+            self.line("goal", goal["key"], goal["kind"], goal["first"], goal["second"], goal["stat"],
+                      about.get(goal["target"], -1), ("items", "weapons", "characters").index(table), numbers_[table][key], goal["name"])
+            for part in textwrap.wrap(goal["text"], NOTE_WIDTH, break_on_hyphens=False):
+                self.line("goal_text", part)
+            for need in needs:
+                self.line("goal_need", need)
+        self.goal_count = len(opened)
+        if goals.unknown:
+            self.skipped.append("%d challenges, so what they unlock is there from the start: %s" % (len(goals.unknown), ", ".join(goals.unknown)))
+        free = [e["label"] for t in ("items", "characters") for k, e in self.tables[t].items()
+                if k in numbers_[t] and not e.get("unlocked_by_default") and (t, k) not in opened]
+        if free and self.extractor.challenges:
+            self.skipped.append("A challenge for %s, unlocked from the start" % ", ".join(free))
 
     # ---- enemies and waves ---------------------------------------------------
     def plan(self, enemy, prefix=""):

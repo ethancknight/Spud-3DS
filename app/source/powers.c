@@ -31,14 +31,24 @@ static void run_blasts(Game *g) {
         if (b->done) continue;
         b->done = true;
         Blast now = *b;
+        int dead = 0;
         for (int n = 0; n < MAX_ENEMIES; n++) {
             Enemy *e = &g->enemies[n];
             if (!targetable(e) || e->id == now.skip) continue;
+            bool tree = g->pack->kinds[e->kind].is_tree > 0;
             if (within(hurt_spot(g->pack, e), now.at, now.radius + g->pack->kinds[e->kind].hurt.radius)) {
                 if (!now.quiet) powers_fire(g, ON_STRIKE, e, e->at);
                 if (e->on) hit_enemy(g, e, (Blow){NULL, -1, now.damage, now.crit, false, false, {0, 0}, false, false});
+                dead += !e->on && !tree;
             }
         }
+        /* The enemy it started from takes its damage with the hit itself. */
+        if (now.skip) {
+            bool alive = false;
+            for (int n = 0; n < MAX_ENEMIES; n++) alive |= g->enemies[n].on && g->enemies[n].id == now.skip;
+            dead += !alive;
+        }
+        if (dead > g->run->feats.best_blast) g->run->feats.best_blast = dead;
     }
 }
 

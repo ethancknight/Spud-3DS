@@ -52,6 +52,12 @@ const Record *save_record(const Records *r, const char *character) {
     return NULL;
 }
 
+int save_best_danger(const Records *r) {
+    int best = -1;
+    for (int i = 0; i < r->count; i++) if (r->list[i].danger > best) best = r->list[i].danger;
+    return best;
+}
+
 void save_result(Records *r, const char *character, bool won, int danger, int endless_wave) {
     Record *best = (Record *)save_record(r, character);
     if (!best) {

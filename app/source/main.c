@@ -18,6 +18,8 @@
 #define ART_FILE "sdmc:/3ds/spud/sharp.pak"
 #define OPTIONS_FILE "sdmc:/3ds/spud/options.sav"
 #define BEST_FILE "sdmc:/3ds/spud/best.sav"
+#define PROGRESS_FILE "sdmc:/3ds/spud/unlocked.sav"
+#define NEW_PROGRESS_FILE "sdmc:/3ds/spud/unlocked.new"
 
 static Pack pack;       /* big, so kept off the small 3DS stack */
 static App app;
@@ -46,11 +48,25 @@ static void read_save(const char *path, void *to, size_t size) {
     fclose(file);
 }
 
-static void write_save(const char *path, const void *from, size_t size) {
+static bool write_save(const char *path, const void *from, size_t size) {
     FILE *file = fopen(path, "wb");
-    if (!file) return;
-    fwrite(from, 1, size, file);
-    fclose(file);
+    if (!file) return false;
+    bool ok = fwrite(from, 1, size, file) == size;
+    return !fclose(file) && ok;
+}
+
+/* Unlocking takes many hours, so the old file only goes once the new one is
+   safely written. If the power went out in between, the new one is still there. */
+static void read_progress(void) {
+    read_save(PROGRESS_FILE, &app.progress, sizeof app.progress);
+    if (!goals_fits(&app.progress)) read_save(NEW_PROGRESS_FILE, &app.progress, sizeof app.progress);
+}
+
+static void write_progress(void) {
+    goals_seal(&app.progress);
+    if (!write_save(NEW_PROGRESS_FILE, &app.progress, sizeof app.progress)) return;
+    remove(PROGRESS_FILE);
+    rename(NEW_PROGRESS_FILE, PROGRESS_FILE);
 }
 
 static void do_saving(void) {
@@ -58,7 +74,8 @@ static void do_saving(void) {
     if (app.write_run) write_save(RUN_FILE, &app.saved, sizeof app.saved);
     if (app.write_records) write_save(BEST_FILE, &app.records, sizeof app.records);
     if (app.write_options) write_save(OPTIONS_FILE, &app.options, sizeof app.options);
-    app.write_options = app.erase_run = app.write_run = app.write_records = false;
+    if (app.write_progress) write_progress();
+    app.write_progress = app.write_options = app.erase_run = app.write_run = app.write_records = false;
 }
 
 static void show_problem(const char *problem) {
@@ -112,6 +129,7 @@ static void play(void) {
     read_save(RUN_FILE, &app.saved, sizeof app.saved);
     read_save(BEST_FILE, &app.records, sizeof app.records);
     read_save(OPTIONS_FILE, &app.options, sizeof app.options);
+    read_progress();
     bool strong = false;
     APT_CheckNew3DS(&strong);
     app_loaded(&app, strong);

@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define VERSION 8
+#define VERSION 9
 #define COUNT(array) (sizeof(array) / sizeof((array)[0]))
 
 typedef struct { const char *at, *end; bool bad; } Line;
@@ -162,6 +162,7 @@ static void read_attack_field(Attack *a, Line *line) {
 
 /* What "w", "e", "a", "c_", "unit" and "bonus" lines belong to right now. */
 typedef struct {
+    Goal *goal;
     Weapon *weapon;
     EnemyKind *kind;
     Attack *attack;
@@ -325,6 +326,46 @@ static bool read_weapon_line(Pack *p, Place *now, const char *word, Line *line) 
     return true;
 }
 
+/* Weapons, items and characters come before the goals in the file. */
+static void lock(Pack *p, const Goal *goal, Line *line) {
+    int number = p->goal_count;
+    if (goal->index < 0) line->bad = true;
+    else if (goal->reward == AN_ITEM && goal->index < p->item_count) p->items[goal->index].goal = number;
+    else if (goal->reward == A_CHARACTER && goal->index < p->character_count) p->characters[goal->index].goal = number;
+    else if (goal->reward == A_WEAPON) {
+        for (int i = 0; i < p->weapon_count; i++) if (p->weapons[i].family == goal->index) p->weapons[i].goal = number;
+    } else line->bad = true;
+}
+
+static bool read_goal_line(Pack *p, Place *now, const char *word, Line *line) {
+    if (strncmp(word, "goal", 4)) return false;
+    Goal *goal = now->goal;
+    if (!strcmp(word, "goal")) {
+        char key[64];
+        if (!(goal = now->goal = ADD(line, p->goals, p->goal_count))) return true;
+        next_word(line, key, sizeof key);
+        goal->key = 2166136261u;
+        for (const char *k = key; *k; k++) goal->key = (goal->key ^ (uint8_t)*k) * 16777619u;
+        goal->kind = whole_in(line, 0, GOAL_KINDS - 1);
+        goal->first = whole(line); goal->second = whole(line);
+        goal->stat = whole_in(line, 0, STAT_COUNT - 1);
+        goal->target = whole_in(line, -1, (goal->kind == HAVE_ITEM ? p->item_count : p->character_count) - 1);
+        if (goal->target < 0) goal->target = goal->kind == HAVE_ITEM || goal->kind == WIN_AS ? (line->bad = true, 0) : -1;
+        goal->reward = whole_in(line, 0, A_CHARACTER);
+        goal->index = whole(line);
+        rest(line, goal->name, sizeof goal->name);
+        lock(p, goal, line);
+    } else if (!goal) line->bad = true;
+    else if (!strcmp(word, "goal_text")) {
+        if (goal->line_count < GOAL_LINES) rest(line, goal->text[goal->line_count++], NOTE_LENGTH);
+        else line->bad = true;
+    } else {
+        int *need = ADD(line, goal->needs, goal->need_count);
+        if (need) *need = whole_in(line, 0, p->item_count - 1);
+    }
+    return true;
+}
+
 static bool read_wave_line(Pack *p, Place *now, const char *word, Line *line) {
     if (!strcmp(word, "every_wave")) now->wave = &p->every_wave;
     else if (!strcmp(word, "horde_wave")) now->wave = &p->horde_wave;
@@ -403,7 +444,7 @@ static void read_line(Pack *p, Place *now, Line *line) {
     if (!next_word(line, word, sizeof word)) return;
     if (read_perk_line(p, now, word, line) || read_character_line(p, now, word, line) ||
         read_weapon_line(p, now, word, line) || read_enemy_line(p, now, word, line) ||
-        read_wave_line(p, now, word, line)) return;
+        read_wave_line(p, now, word, line) || read_goal_line(p, now, word, line)) return;
 
     if (!strcmp(word, "setting")) read_setting(p, line);
     else if (!strcmp(word, "item") || !strcmp(word, "upgrade")) {
@@ -578,9 +619,10 @@ static bool numbers_make_sense(const Pack *p) {
         ok &= (size_t)p->sounds[i].at + (size_t)p->sounds[i].length * 2 <= p->sound_bytes && p->sound_rate > 0;
     for (int i = 0; i < FX_COUNT; i++)
         for (int s = 0; s < p->events[i].count; s++) ok &= p->events[i].sounds[s] < p->sound_count;
-    bool guns = false;
+    bool guns = false, someone = false;
+    for (int i = 0; i < p->character_count; i++) someone |= !p->characters[i].goal;
     for (int i = 0; i < p->weapon_count; i++) guns |= p->weapons[i].tier == 0;
-    return ok && guns;
+    return ok && guns && someone;
 }
 
 static bool fail(char *out, size_t size, const char *format, ...) {

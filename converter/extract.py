@@ -9,6 +9,7 @@ from .project import FileRef, Resource
 
 ITEM_SERVICE = "res://singletons/item_service.tscn"
 ZONE_SERVICE = "res://singletons/zone_service.tscn"
+CHALLENGE_SERVICE = "res://singletons/challenge_service.tscn"
 TRANSLATIONS = "res://resources/translations/translations.csv"
 BASIC_EFFECT = "res://items/global/effect.gd"
 
@@ -30,6 +31,7 @@ class Extractor:
         self.tables = {name: {} for name in (
             "weapons", "items", "characters", "upgrades", "consumables",
             "sets", "difficulties", "enemies", "zones")}
+        self.challenges = {}        # what unlocks things
         self.sources = {}           # resource path -> (table, id)
         self.images = set()
         self.sounds = set()
@@ -130,7 +132,7 @@ class Extractor:
             self.paid_folders[dlc_id] = update.get("dlc_data").path.rsplit("/", 1)[0] + "/"
             # Some DLC content is stored outside the DLC's own folder.
             contents = self.project.resource(update.get("item_set"), update.path)
-            for table in ("items", "weapons", "characters", "stats"):
+            for table in ("items", "weapons", "characters", "stats", "challenges"):
                 for item in (contents.get(table) if contents else None) or []:
                     if isinstance(item, FileRef):
                         self.paid_files[item.path] = dlc_id
@@ -177,7 +179,28 @@ class Extractor:
             if table == "weapons":
                 data["scene_info"] = self.weapon_scene(loaded)
             self.tables[table][key] = data
+        self.find_challenges(sets)
         self.zones()
+
+    def find_challenges(self, sets):
+        """Challenges are listed in a scene of their own, and maybe with the items they came with."""
+        service, refs = self.project.scene(CHALLENGE_SERVICE), []
+        if service:
+            for value in service.nodes.get(".", {}).values():
+                refs += value if isinstance(value, list) else []
+        for ref in sets:
+            item_set = self.project.resource(ref, ITEM_SERVICE)
+            refs += (item_set.get("challenges") if item_set else None) or []
+        for ref in refs:
+            if not isinstance(ref, FileRef) or not ref.path.endswith(".tres") or self.is_paid(ref.path):
+                continue
+            loaded = self.project.resource(ref, CHALLENGE_SERVICE)
+            if loaded is None or stem(loaded.script or "") != "challenge_data":
+                continue
+            key = str(loaded.get("my_id") or stem(loaded.path))
+            row = {"id": key, "source": loaded.path, "label": self.label(loaded.get("name"))}
+            row.update((name, self.plain(value, loaded.path)) for name, value in loaded.props.items())
+            self.challenges.setdefault(key, row)
 
     def weapon_scene(self, weapon):
         ref = weapon.get("scene")

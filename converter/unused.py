@@ -12,7 +12,7 @@ HARMLESS = {
     "only names, menus and text": """id my_id source script name label icon tracking_text tracking_key text_key arg_index arg_sign
         arg_value arg_format arg_key effect_sign display_priority table ref is_lockable unlock_codex_descr_after_get_it enemy_id
         custom_args item_appearances my_id_hash weapon_id_hash key_hash storage_method""",
-    "everything is unlocked here": "unlocked_by_default unlocked unlocked_by_default_in_coop required_item_set",
+    "goals.py knows how things are unlocked": "unlocked_by_default unlocked unlocked_by_default_in_coop required_item_set",
     "only looks or sounds": """effect_scale base_smoke_amount shader generate_blood mirror_sprite_with_movement gold_spread shooting_animation_speed
         explosion_scene outline_color ambient_stream ambient_volume_db fruit_sprite item_box_sprite legendary_box_sprite
         structures_generation sound_db_mod animation_speed sprite position depth pickup_sounds auto_generated""",

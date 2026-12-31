@@ -63,11 +63,24 @@ The game saves by itself at the start of each wave and when a crate, level-up or
 shop opens. Leaving in the middle of a wave means playing that wave again. There
 is one saved run, and a new run replaces it. It's gone once you die or win.
 
+## Unlocking things
+
+Most characters, and some items and weapons, are locked until you do their
+challenge, like in the PC game. Touch a dark shape on the character screen or in
+the Collection to see what to do. New things show up from your next run on.
+
+Each Danger level opens after a win on the one before, and endless after a win on
+that same level. It doesn't matter with which character.
+
+The lock in the corner of the start screen opens everything at once, and can
+close it again. Your challenges are kept either way, in `unlocked.sav` on the SD
+card. Wins from before this was added count too. The same menu can erase your
+wins, challenges and saved run to start over.
+
 ## What isn't in
 
 - The paid DLC content
 - Co-op
-- Unlocking things: everything is open from the start
 
 Numbers come from your files, including hit sizes, attack timing and the size of
 explosions.
@@ -85,11 +98,13 @@ explosions.
 - `converter/effects.py`: turns item, weapon and character effects into rules
 - `converter/shapes.py`: reads hit sizes and attack timing from scenes
 - `converter/shop.py`: reads shop odds and item groups
+- `converter/goals.py`: reads the challenges that unlock things
 - `converter/pack.py`: builds `data.pak`
 - `converter/compare.py`: makes `compare.html`
 - `converter/unused.py`: finds settings the 3DS version ignores
 - `app/source/pack.c`: reads `data.pak` on the 3DS
 - `app/source/run.c`: stats, levels, shop, weapons and items
+- `app/source/goals.c`: counts what you do and unlocks things
 - `app/source/game.c`: the fighting
 - `app/source/pets.c`: the pets
 - `app/source/powers.c`: explosions, burning, turrets and other special effects

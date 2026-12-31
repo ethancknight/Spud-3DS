@@ -26,6 +26,8 @@
 #define MAX_GROUNDS 8
 #define MAX_SHEETS 6            /* of sharper art */
 #define NAME_LENGTH 32
+#define MAX_GOALS 160
+#define GOAL_LINES 5
 
 /* Same order as STATS in converter/pack.py */
 typedef enum {
@@ -57,6 +59,13 @@ typedef enum {
 /* What PER_STAT can count besides stats. In the file, these start at 100. */
 typedef enum { MATERIALS, ENEMIES, BURNING, MISSING_HEALTH, COMMON_ITEMS, TOP_ITEMS, STRUCTURES, TREES, PETS, COUNTED } Counted;
 typedef enum { CLASS_SPEED, CLASS_RANGE, CLASS_DAMAGE, CLASS_LIFESTEAL, CLASS_PERCENT } ClassField;
+/* What can unlock something. Same order as KINDS in converter/goals.py */
+typedef enum {
+    TOTAL_KILLS, TOTAL_GATHERED, TOTAL_TREES, TOTAL_GOBBLERS, TOTAL_JUICY, REACH_STAT, STAT_AND_BUILT, TWO_STATS, DIED_ONCE,
+    HOLD_MATERIALS, HAVE_TURRETS, HEAL_IN_WAVE, KILL_IN_BLAST, RECYCLE_WEAPONS, EAT_THINGS, KILL_BOSS_FAST, HAVE_ITEM, KEEP_TREES,
+    TOP_WEAPONS, REACH_LEVEL, END_WITH_HEALTH, TIER_ITEMS, LEVEL_BEFORE, DIFFERENT_WEAPONS, UNLOCK_THESE, TRY_AGAIN,
+    WIN_WITHOUT_LOCKS, BURN_IN_WAVE, WEAPONS_GROW_WITH, LEAVE_BEHIND, SHOT_IN_WAVE, WIN_AS, WIN_DANGER, GOAL_KINDS
+} GoalKind;
 /* What sets a power off, and what it does */
 typedef enum { ON_STRIKE, ON_KILL, ON_CRIT_KILL, ON_PICKUP, ON_DODGE, ON_HURT, ON_FRUIT, ON_HEAL, ON_TREE, AT_START, EVERY, KILLS, TRIGGER_COUNT } Trigger;
 typedef enum { DO_STRIKE, DO_HEAL, DO_EXPLODE, DO_SHOOT, DO_BURN, DO_GOLD, DO_STAT, DO_TURRET, DO_MINE, DO_GARDEN, DO_MEDIC, DO_SLOW_SHOT, DO_ONE_SHOT, DO_SLOW, DO_PET, DO_PET_ARMS, ACTION_COUNT } Action;
@@ -70,6 +79,16 @@ typedef struct { int stat; float amount; int when, of; float every; } Bonus;
 /* chance: 0 to 1 (seconds for EVERY and AT_START, kills for KILLS). weapon: a hidden one it uses, or -1 */
 typedef struct { int trigger, action; float chance, amount; int of, weapon; } Power;
 typedef struct { int mood; char text[NOTE_LENGTH]; } Note;      /* mood: 1 good, -1 bad, 0 neither */
+
+/* Something to do that unlocks an item, a weapon (all its tiers) or a character */
+typedef enum { AN_ITEM, A_WEAPON, A_CHARACTER } Reward;
+typedef struct {
+    char name[NAME_LENGTH], text[GOAL_LINES][NOTE_LENGTH];
+    uint32_t key;               /* stays the same when data.pak is made again */
+    int kind, first, second, stat, target, line_count;     /* first, second: the numbers in its text */
+    int reward, index;          /* index: of the item or character, or a weapon's family */
+    int needs[8], need_count;   /* items to unlock before */
+} Goal;
 
 /* Everything special an item, weapon or character does */
 typedef struct {
@@ -88,6 +107,7 @@ typedef struct {
 
 typedef struct {
     char name[NAME_LENGTH];
+    int goal;                           /* what unlocks it: a goal's number + 1, or 0 */
     int family, tier, price, better;    /* better: what two of these make, or -1. Hidden ones have tier -1 */
     bool melee, sweeps;
     int sprite, icon, bullet, empty;    /* empty: how it looks while reloading, or -1 */
@@ -108,13 +128,13 @@ typedef struct {
 /* Shop items and level-up upgrades */
 typedef struct {
     char name[NAME_LENGTH];
-    int tier, price, most, icon;
+    int tier, price, most, icon, goal;
     Perks perks;
 } Item;
 
 typedef struct {
     char name[NAME_LENGTH];
-    int icon, picks;                        /* picks: how many weapons you choose */
+    int icon, goal, picks;                  /* picks: how many weapons you choose */
     Perks perks;
     int choices[40], choice_count, items[6], item_count, weapons[4], weapon_count, parts[8], part_count;
     bool ban[MAX_ITEMS], want[MAX_ITEMS], no_upgrade[MAX_UPGRADES];
@@ -215,6 +235,8 @@ typedef struct {
     Item items[MAX_ITEMS], upgrades[MAX_UPGRADES];
     Character characters[MAX_CHARACTERS];
     Note notes[MAX_NOTES];
+    Goal goals[MAX_GOALS];
+    int goal_count;
     int character_count, note_count, looter;    /* looter: the kind of enemy, or -1 */
     Set sets[MAX_SETS];
     EnemyKind kinds[MAX_KINDS];

@@ -48,7 +48,9 @@ void heal(Game *g, int amount) {
     if (amount > 0 && g->run->stats[TORTURE] > 0) return;
     if (amount < 0) amount = -amount;
     if (amount == 0) return;
+    float before = g->health;
     g->health = fminf((float)most, g->health + (float)amount);
+    g->run->feats.healed += (int)(g->health - before);
     popup(g, add(g->at, (Vec){0, -70}), (float)amount, HEALED);
     powers_fire(g, ON_HEAL, NULL, g->at);
 }
@@ -284,6 +286,7 @@ static void drop_loot(Game *g, const EnemyKind *kind, Vec at) {
 
 void take_material(Game *g, int value, bool doubled) {
     int level = g->run->level;
+    g->run->feats.fresh[TOTAL_GATHERED]++;
     run_gain(g->run, value * (doubled ? 2 : 1));
     effect(g, FX_PICKUP);
     if (luck(g) * 100 < g->run->stats[PICKUP_HEAL]) heal(g, 1);
@@ -323,6 +326,8 @@ static void run_drops(Game *g) {
         /* Crates are consumables too, so they heal like fruit and set off the same items. */
         if (g->health >= (float)run_max_hp(g->run)) run_eat_when_full(g->run);
         powers_fire(g, ON_FRUIT, NULL, g->at);
+        g->run->feats.eaten++;
+        if (d->type == FRUIT && g->health >= (float)run_max_hp(g->run)) g->run->feats.fresh[TOTAL_JUICY]++;
         heal(g, (int)eaten(g, d->type));
     }
 }
@@ -359,6 +364,7 @@ static void lose_health(Game *g, float damage) {
     if (g->health > 0) return;
     g->health = 0;
     g->phase = DIED;
+    g->run->feats.died = true;
     g->phase_time = 0;
 }
 
@@ -419,7 +425,12 @@ static void enemy_shoot(Game *g, const Enemy *e, const Attack *a);
 static void kill(Game *g, Enemy *e, const Blow *blow) {
     const EnemyKind *kind = &g->pack->kinds[e->kind];
     e->on = false;
-    if (!(kind->is_tree > 0)) { g->run->kills++; g->wave_kills++; }
+    Feats *feats = &g->run->feats;
+    if (kind->is_tree > 0) feats->fresh[TOTAL_TREES]++;
+    else { g->run->kills++; g->wave_kills++; feats->fresh[TOTAL_KILLS]++; }
+    if (kind->eats > 0) feats->fresh[TOTAL_GOBBLERS]++;
+    if (kind->is_boss > 0) feats->fastest_boss = fminf(feats->fastest_boss, e->age);
+    if (blow->fire) feats->burned++;
     drop_loot(g, kind, e->at);
     for (int left = e->eaten * (1 + e->meals), pile = left / 10 + 1; left > 0; left -= pile)
         drop(g, MATERIAL, e->at, pile < left ? pile : left);
@@ -821,6 +832,13 @@ static bool shot_touches(const Game *g, const Shot *s) {
     return touches_player(g, add(s->at, times(way, clamp(dot(to, way), -s->is_long, s->is_long))), 14);       /* the hit area in the scene is about this thick midway */
 }
 
+static bool shot_hits(Game *g, const Shot *s) {
+    float before = g->health;
+    if (!shot_touches(g, s) || !hurt_player(g, s->damage, s->owner)) return false;
+    g->run->feats.shot += g->health < before;
+    return true;
+}
+
 static void run_shots(Game *g) {
     for (int i = 0; i < MAX_SHOTS; i++) {
         Shot *s = &g->shots[i];
@@ -831,11 +849,11 @@ static void run_shots(Game *g) {
         if (s->hail) {
             s->age += STEP;
             s->at = add(s->at, times((Vec){s->sway.x * cosf(s->age * s->sway_speed.x), s->sway.y * cosf(s->age * s->sway_speed.y)}, STEP));
-            if (s->left <= 0 || (shot_touches(g, s) && hurt_player(g, s->damage, s->owner)) || pets_block(g, s->at, s->radius)) s->on = false;
+            if (s->left <= 0 || (shot_hits(g, s)) || pets_block(g, s->at, s->radius)) s->on = false;
             continue;
         }
         if (s->left <= 0 || s->at.x < 0 || s->at.y < 0 || s->at.x > g->zone_w || s->at.y > g->zone_h) s->on = false;
-        else if (shot_touches(g, s) && hurt_player(g, s->damage, s->owner)) s->on = false;
+        else if (shot_hits(g, s)) s->on = false;
         else if (g->pet_count && (pets_take_hit(g, s->at, s->radius) || (s->is_long <= 0 && pets_block(g, s->at, s->radius)))) s->on = false;
     }
 }
@@ -1175,12 +1193,17 @@ static void run_popups(Game *g) {
 /* ---- the wave -------------------------------------------------------------------------- */
 
 static void clear_wave(Game *g) {
-    int left = 0, left_over[RED_CRATE + 1] = {0};
+    int left = 0, left_over[RED_CRATE + 1] = {0}, trees = 0;
+    Feats *feats = &g->run->feats;
+    for (int i = 0; i < MAX_ENEMIES; i++) trees += g->enemies[i].on && g->enemies[i].warning <= 0 && g->pack->kinds[g->enemies[i].kind].is_tree > 0;
     for (int i = 0; i < MAX_DROPS; i++) {
         if (!g->drops[i].on) continue;
         if (g->drops[i].type == MATERIAL) left += g->drops[i].value;
         else left_over[g->drops[i].type]++;
     }
+    feats->left_behind = left;
+    feats->trees_left = trees;
+    feats->end_health = (int)roundf(g->health);
     memset(g->drops, 0, sizeof g->drops);
     memset(g->enemies, 0, sizeof g->enemies);
     memset(g->bullets, 0, sizeof g->bullets);
@@ -1198,6 +1221,7 @@ static void clear_wave(Game *g) {
     for (int type = FRUIT; type <= RED_CRATE; type++)       /* what's left of these flies to you */
         for (int n = 0; n < left_over[type]; n++) {
             open_later(g, (DropType)type);
+            feats->eaten++;
             if (g->health >= (float)run_max_hp(g->run)) run_eat_when_full(g->run);
             else if (g->run->stats[NO_HEAL] <= 0) g->health += eaten(g, (DropType)type);
         }

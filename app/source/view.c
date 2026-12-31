@@ -9,7 +9,7 @@
 
 static const Color WHITE = {255, 255, 255, 255}, INK = {18, 16, 22, 255}, SOFT = {190, 184, 200, 255};
 static const Color GREEN = {118, 255, 118, 255}, RED = {255, 100, 100, 255}, GOLD = {255, 214, 84, 255};
-static const Color PANEL = {38, 34, 46, 255}, DIM = {110, 104, 122, 255};
+static const Color PANEL = {38, 34, 46, 255}, SHADOWED = {92, 88, 106, 255}, GO = {44, 110, 60, 255}, DIM = {110, 104, 122, 255};
 /* common, blue, purple, red */
 static const Color TIERS[4] = {{200, 200, 206, 255}, {104, 172, 255, 255}, {190, 122, 255, 255}, {255, 92, 92, 255}};
 static const Color CARDS[4] = {{52, 48, 60, 255}, {34, 52, 82, 255}, {56, 38, 84, 255}, {82, 34, 40, 255}};
@@ -22,6 +22,11 @@ static void frame(Box b, Color fill, bool chosen) {
 
 static void picture(const Pack *p, int sprite, float x, float y, float size) {
     gfx_sprite(&p->sprites[sprite], x, y, size, size, 0, WHITE);
+}
+
+/* Locked things only show their shape. */
+static void shape(const Pack *p, int sprite, float x, float y, float size) {
+    gfx_sprite(&p->sprites[sprite], x, y, size, size, 0, (Color){0, 0, 0, 255});
 }
 
 static void money(const Pack *p, float x, float y, int amount, bool enough) {
@@ -222,7 +227,7 @@ static void shop_top(const App *app) {
         hint("A: reroll");
     } else {
         next_wave_top(run, x);
-        if (run_next_wave(run) <= p->wave_count) hint(run->endless ? "A: go    X: endless is on" : "A: go    X: endless is off");
+        if (run_next_wave(run) <= p->wave_count) hint(run->endless ? "A: go    X: endless is on" : app_endless_open(app, run->danger) ? "A: go    X: endless is off" : "A: go");
         else hint("A: go");
     }
 }
@@ -249,9 +254,96 @@ static void looking_top(const App *app) {
     gfx_text(87, 218, 0.42f, LEFT, GOLD, "Paused. Touch it again or press A to play");
 }
 
+/* ---- things to unlock --------------------------------------------------------- */
+
+static float how_to_unlock(const App *app, int goal, float x, float y) {
+    const Goal *g = &app->pack->goals[goal];
+    int have, need;
+    char text[48];
+    gfx_text(x, y, 0.5f, LEFT, GOLD, g->name);
+    y += 20;
+    for (int i = 0; i < g->line_count; i++, y += 15) gfx_text(x, y, 0.45f, LEFT, WHITE, g->text[i]);
+    if (goals_done(&app->progress, app->pack, goal) || !goals_count(&app->progress, app->pack, goal, &have, &need)) return y;
+    gfx_rect(x, y + 6, 222, 8, DIM);
+    gfx_rect(x, y + 6, 222 * (float)have / (float)(need > 0 ? need : 1), 8, GREEN);
+    snprintf(text, sizeof text, "%d of %d", have, need);
+    gfx_text(x, y + 17, 0.42f, LEFT, SOFT, text);
+    return y + 34;
+}
+
+/* The right half of the top screen, for something you don't have yet. */
+static void locked_details(const App *app, int icon, const char *name, int goal) {
+    gfx_rect(162, 10, 48, 48, SHADOWED);
+    shape(app->pack, icon, 186, 34, 1.3f);
+    gfx_text(218, 14, 0.58f, LEFT, WHITE, name);
+    gfx_text(218, 36, 0.45f, LEFT, RED, "Locked");
+    gfx_text(162, 68, 0.45f, LEFT, SOFT, "To unlock:");
+    how_to_unlock(app, goal, 162, 86);
+}
+
+static void collection_top(const App *app) {
+    const Pack *p = app->pack;
+    int at = app_shelf_at(app, app->cursor), done, all;
+    char text[64];
+    gfx_rect(0, 0, TOP_W, SCREEN_H, INK);
+    gfx_rect(4, 4, 146, 232, PANEL);
+    gfx_rect(154, 4, 242, 232, PANEL);
+    app_goals_met(app, &done, &all);
+    gfx_text(77, 12, 0.6f, CENTER, WHITE, "Collection");
+    snprintf(text, sizeof text, "%d of %d", done, all);
+    gfx_text(77, 44, 0.7f, CENTER, GOLD, text);
+    gfx_text(77, 66, 0.42f, CENTER, SOFT, "challenges done");
+    gfx_text(12, 172, 0.42f, LEFT, SOFT, app->weapon_shelf ? "X: items" : "X: weapons");
+    if (app_shelf_pages(app) > 1) gfx_text(12, 188, 0.42f, LEFT, SOFT, "Y: next page");
+    gfx_text(12, 204, 0.42f, LEFT, SOFT, "B: back");
+    if (app->progress.everything) gfx_text(77, 100, 0.42f, CENTER, GREEN, "Everything is unlocked");
+    if (at < 0) return;
+    int goal = app->weapon_shelf ? p->weapons[at].goal : p->items[at].goal;
+    int icon = app->weapon_shelf ? p->weapons[at].icon : p->items[at].icon;
+    if (!app_open(app, goal)) { locked_details(app, icon, app->weapon_shelf ? p->weapons[at].name : p->items[at].name, goal - 1); return; }
+    float y;
+    if (app->weapon_shelf) {
+        Run look;                       /* numbers as the first character would have them */
+        run_start(&look, p, 0, NULL, 0, 0, 1);
+        heading(p, icon, p->weapons[at].name, p->weapons[at].tier, 162, 8);
+        y = weapon_details(&look, &p->weapons[at], 162, 50);
+    } else {
+        heading(p, icon, p->items[at].name, p->items[at].tier, 162, 8);
+        y = item_details(p, &p->items[at], 162, 50);
+    }
+    if (goal && y < 214 && goals_done(&app->progress, p, goal - 1)) {
+        snprintf(text, sizeof text, "Unlocked by: %s", p->goals[goal - 1].name);
+        gfx_text(162, 218, 0.42f, LEFT, GOLD, text);
+    }
+}
+
+/* Comes up over whatever else is on the top screen, clear of the timer and your health. */
+static void news(const App *app) {
+    if (!app->news_count) return;
+    const Pack *p = app->pack;
+    const Goal *g = &p->goals[app->news[0]];
+    int icon = g->reward == A_CHARACTER ? p->characters[g->index].icon : p->items[g->reward == AN_ITEM ? g->index : 0].icon;
+    const char *name = g->reward == A_CHARACTER ? p->characters[g->index].name : p->items[g->reward == AN_ITEM ? g->index : 0].name;
+    for (int i = p->weapon_count - 1; g->reward == A_WEAPON && i >= 0; i--)
+        if (p->weapons[i].family == g->index) { icon = p->weapons[i].icon; name = p->weapons[i].name; }
+    char text[64];
+    float slide = fminf(1, fminf(app->news_time, NEWS_SECONDS - app->news_time) * 5), y = 242 - 52 * slide;
+    gfx_rect(88, y - 2, 224, 48, GOLD);
+    gfx_rect(90, y, 220, 44, INK);
+    picture(p, icon, 114, y + 22, 1);
+    snprintf(text, sizeof text, "Unlocked: %s", name);
+    gfx_text(140, y + 4, 0.52f, LEFT, GREEN, text);
+    gfx_text(140, y + 23, 0.44f, LEFT, SOFT, g->name);
+}
+
 static bool adds_enemies(const Pack *p, int danger) {
     for (int i = 0; i < p->group_count; i++) if (p->groups[i].least_danger == danger) return true;
     return false;
+}
+
+static void danger_name(char *text, size_t size, int level) {
+    if (level > 5) snprintf(text, size, "Nightmare");
+    else snprintf(text, size, "Danger %d", level);
 }
 
 static void danger_top(const App *app) {
@@ -263,8 +355,7 @@ static void danger_top(const App *app) {
     float y = 74;
     gfx_rect(0, 0, TOP_W, SCREEN_H, INK);
     gfx_rect(4, 4, 392, 232, PANEL);
-    if (level > 5) snprintf(text, sizeof text, "Nightmare");
-    else snprintf(text, sizeof text, "Danger %d", level);
+    danger_name(text, sizeof text, level);
     gfx_text(16, 12, 0.9f, LEFT, level < 3 ? GREEN : level < 5 ? GOLD : RED, text);
     gfx_text(16, 44, 0.48f, LEFT, SOFT, level ? "On top of everything from the levels below:" : "The normal game. Best for a first run.");
     if (level && adds_enemies(p, level)) { gfx_text(16, y, 0.5f, LEFT, WHITE, "New enemies show up"); y += 20; }
@@ -282,10 +373,16 @@ static void danger_top(const App *app) {
         gfx_text(16, y, 0.5f, LEFT, WHITE, text); y += 20;
     }
     if (d->fog || d->hail) gfx_text(16, y, 0.5f, LEFT, RED, "Some waves have fog, others flying shots");
-    if (app->endless) gfx_text(16, 192, 0.5f, LEFT, GOLD, "Endless: keep going after the last wave");
+    bool open = app_danger_open(app, level), endless = app_endless_open(app, level);
+    char name[24];
+    if (!open || !endless) {
+        danger_name(name, sizeof name, open ? level : level - 1);
+        snprintf(text, sizeof text, open ? "Win on %s to play it endless" : "Locked. Win on %s first", name);
+        gfx_text(16, 192, 0.5f, LEFT, open ? SOFT : RED, text);
+    } else if (app->endless) gfx_text(16, 192, 0.5f, LEFT, GOLD, "Endless: keep going after the last wave");
     picture(p, p->characters[app->character].icon, 350, 45, 1.4f);
     for (int i = 0; i < app->picked_count; i++) picture(p, choice_icon(p, &p->characters[app->character], app->picked[i]), 350, 90 + (float)i * 36, 1);
-    gfx_text(16, 214, 0.45f, LEFT, GOLD, on_endless ? "A: turn endless on or off    B: back" : "A: start    X: endless on or off    B: back");
+    gfx_text(16, 214, 0.45f, LEFT, GOLD, !open || (on_endless && !endless) ? "B: back" : on_endless ? "A: turn endless on or off    B: back" : endless ? "A: start    X: endless on or off    B: back" : "A: start    B: back");
 }
 
 static void best_result(const App *app, const char *name) {
@@ -303,7 +400,9 @@ void view_top(const App *app) {
     const Pack *p = app->pack;
     char line[96];
     switch (app->screen) {
+        case UNLOCK_SCREEN:
         case MENU: view_menu(p, app->character, app->time); break;
+        case COLLECTION: collection_top(app); break;
         case OPTIONS:
             if (app->came_from == FIGHT) view_world(g, app->options.far ? p->far_zoom : 1);
             else view_menu(p, app->character, app->time);
@@ -319,7 +418,14 @@ void view_top(const App *app) {
             gfx_rect(4, 4, 146, 232, PANEL);
             gfx_rect(154, 4, 242, 232, PANEL);
             stats_panel(&look, 10, 6, 13.4f);
-            if (app->screen == TITLE) {
+            if (app->screen == TITLE && !app_open(app, c->goal)) {
+                locked_details(app, c->icon, c->name, c->goal - 1);
+                hint("B: back");
+            } else if (app->screen == WEAPON_SCREEN && !app_choice_open(app, app->cursor)) {
+                if (c->picks_items) locked_details(app, p->items[gun].icon, p->items[gun].name, p->items[gun].goal - 1);
+                else locked_details(app, p->weapons[gun].icon, p->weapons[gun].name, p->weapons[gun].goal - 1);
+                hint("B: back");
+            } else if (app->screen == TITLE) {
                 heading(p, c->icon, c->name, -1, 162, 8);       /* characters have no tier */
                 perk_lines(p, &c->perks, "", 162, 46, 0.42f);
                 best_result(app, c->name);
@@ -371,9 +477,19 @@ void view_top(const App *app) {
             gfx_rect(0, 0, TOP_W, SCREEN_H, INK);
             int used = run->danger > 5 ? snprintf(line, sizeof line, "Nightmare") : snprintf(line, sizeof line, "Danger %d", run->danger);
             snprintf(line + used, sizeof line - (size_t)used, ", wave %d, level %d, %d kills", run->wave, run->level, run->kills);
+            int best = save_best_danger(&app->records);
+            if (won && best > app->best_before && !app->progress.everything) {
+                char name[24], next[24], text[80];
+                danger_name(name, sizeof name, best);
+                danger_name(next, sizeof next, best + 1);
+                if (best + 1 < p->danger_count) snprintf(text, sizeof text, "New: %s, and endless on %s", next, name);
+                else snprintf(text, sizeof text, "New: endless on %s", name);
+                gfx_text(TOP_W / 2, 52, 0.55f, CENTER, GOLD, text);
+            }
             banner(won ? "You made it!" : "You died", won ? GREEN : RED, line, "Press A to play again");
         }
     }
+    news(app);
 }
 
 /* ---- bottom screen ----------------------------------------------------------------- */
@@ -499,20 +615,80 @@ static void options_bottom(const App *app) {
     gfx_text(BOTTOM_W / 2, b.y + 7, 0.55f, CENTER, WHITE, "Back");
 }
 
+static void padlock(float x, float y, bool open, Color c) {
+    float up = open ? 4 : 0;
+    gfx_rect(x + 5, y + 2 - up, 14, 3, c);
+    gfx_rect(x + 5, y + 2 - up, 3, 10 + (open ? 0 : up), c);
+    gfx_rect(x + 16, y + 2 - up, 3, open ? 6 : 10, c);
+    gfx_rect(x + 1, y + 11, 22, 14, c);
+    gfx_rect(x + 10, y + 15, 4, 6, INK);
+}
+
+static void menu_bottom(const App *app) {
+    static const char *const names[] = {"Start", "Collection", "Options", "Exit"};
+    for (int i = 0; i < ON_UNLOCK; i++) {
+        Box b = app_menu_box(app, i);
+        frame(b, i ? PANEL : GO, app->cursor == i);
+        gfx_text(BOTTOM_W / 2, b.y + 11, 0.75f, CENTER, WHITE, names[i]);
+    }
+    Box b = app_menu_box(app, ON_UNLOCK);
+    frame(b, PANEL, app->cursor == ON_UNLOCK);
+    padlock(b.x + 8, b.y + 8, app->progress.everything, app->progress.everything ? GREEN : GOLD);
+}
+
+static void unlock_bottom(const App *app) {
+    bool all = app->progress.everything, ask = app->asking;
+    int done, count;
+    char text[64];
+    app_goals_met(app, &done, &count);
+    const char *title = ask ? "Are you sure?" : app->was_reset ? "Progress erased" : all ? "Everything is unlocked" : "Unlock everything?";
+    const char *lines[2] = {all ? "Your challenges still count, and you can" : "Opens every character, item, weapon and Danger",
+                            all ? "go back to unlocking things yourself." : "level now. You can always change this back."};
+    if (app->was_reset) { lines[0] = "You're back at the very beginning."; lines[1] = "Your options are still the same."; }
+    if (ask) { lines[0] = "This erases your wins, challenges and saved run"; lines[1] = "for good. Your options stay the same."; }
+    gfx_text(BOTTOM_W / 2, 6, 0.65f, CENTER, ask ? RED : WHITE, title);
+    for (int i = 0; i < 2; i++) gfx_text(BOTTOM_W / 2, 34 + (float)i * 16, 0.45f, CENTER, SOFT, lines[i]);
+    snprintf(text, sizeof text, "%d of %d challenges done", done, count);
+    gfx_text(BOTTOM_W / 2, 74, 0.5f, CENTER, GOLD, text);
+    for (int i = ask ? ON_NO : 0; i < UNLOCK_PLACES; i++) {
+        const char *names[] = {all ? "Unlock things by playing" : "Unlock everything", ask ? "No, keep my progress" : "Reset progress", ask ? "Yes, erase it" : "Back"};
+        Box b = app_unlock_box(app, i);
+        frame(b, i == ON_EVERYTHING || (ask && i == ON_NO) ? GO : ask ? CARDS[3] : PANEL, app->cursor == i);
+        gfx_text(BOTTOM_W / 2, b.y + 9, 0.6f, CENTER, i == ON_RESET && !ask ? RED : WHITE, names[i]);
+    }
+}
+
+static void collection_bottom(const App *app) {
+    const Pack *p = app->pack;
+    char text[24];
+    for (int i = 0; i < 3; i++) {
+        Box b = app_shelf_tab(i);
+        if (i == 2 && app_shelf_pages(app) < 2) break;
+        snprintf(text, sizeof text, "More  %d/%d", app->shelf_page + 1, app_shelf_pages(app));
+        frame(b, i < 2 && app->weapon_shelf == (i == 1) ? GO : PANEL, false);
+        gfx_text(b.x + b.w / 2, b.y + 3, 0.5f, CENTER, WHITE, i == 0 ? "Items" : i == 1 ? "Weapons" : text);
+    }
+    for (int i = 0; i < SHELF_PLACES; i++) {
+        int at = app_shelf_at(app, i);
+        if (at < 0) break;
+        Box b = app_face_box(app, i);
+        int icon = app->weapon_shelf ? p->weapons[at].icon : p->items[at].icon;
+        bool open = app_open(app, app->weapon_shelf ? p->weapons[at].goal : p->items[at].goal);
+        frame(b, open ? CARDS[app->weapon_shelf ? p->weapons[at].tier : p->items[at].tier] : SHADOWED, app->cursor == i);
+        if (open) picture(p, icon, b.x + b.w / 2, b.y + b.h / 2, fit(b));
+        else shape(p, icon, b.x + b.w / 2, b.y + b.h / 2, fit(b));
+    }
+}
+
 void view_bottom(const App *app, float fps) {
     const Run *run = &app->run;
     const Pack *p = app->pack;
     char text[64];
     gfx_rect(0, 0, BOTTOM_W, SCREEN_H, INK);
     switch (app->screen) {
-        case MENU:
-            for (int i = 0; i < 3; i++) {
-                static const char *const names[] = {"Start", "Options", "Exit"};
-                Box b = app_menu_box(app, i);
-                frame(b, i ? PANEL : (Color){44, 110, 60, 255}, app->cursor == i);
-                gfx_text(BOTTOM_W / 2, b.y + 15, 0.8f, CENTER, WHITE, names[i]);
-            }
-            break;
+        case MENU: menu_bottom(app); break;
+        case UNLOCK_SCREEN: unlock_bottom(app); break;
+        case COLLECTION: collection_bottom(app); break;
         case OPTIONS: options_bottom(app); break;
         case TITLE:
             if (app->has_saved) {
@@ -522,8 +698,10 @@ void view_bottom(const App *app, float fps) {
             gfx_text(BOTTOM_W / 2, 5, 0.52f, CENTER, WHITE, text);
             for (int i = 0; i < p->character_count; i++) {
                 Box b = app_face_box(app, i);
-                frame(b, PANEL, app->cursor == i);
-                picture(p, p->characters[i].icon, b.x + b.w / 2, b.y + b.h / 2, 0.88f);
+                bool open = app_open(app, p->characters[i].goal);
+                frame(b, open ? PANEL : SHADOWED, app->cursor == i);
+                if (open) picture(p, p->characters[i].icon, b.x + b.w / 2, b.y + b.h / 2, 0.88f);
+                else shape(p, p->characters[i].icon, b.x + b.w / 2, b.y + b.h / 2, 0.88f);
                 const Record *best = save_record(&app->records, p->characters[i].name);
                 if (best && best->danger >= 0) gfx_rect(b.x, b.y + b.h - 3, b.w * (float)(best->danger + 1) / 7, 3, best->danger < 5 ? GREEN : best->danger < 6 ? GOLD : RED);
             }
@@ -535,8 +713,10 @@ void view_bottom(const App *app, float fps) {
             gfx_text(BOTTOM_W / 2, 8, 0.58f, CENTER, WHITE, text);
             for (int i = 0; i < c->choice_count; i++) {
                 Box b = app_starter_box(app, i);
-                frame(b, PANEL, app->cursor == i);
-                picture(p, choice_icon(p, c, c->choices[i]), b.x + b.w / 2, b.y + b.h / 2, fit(b));
+                bool open = app_choice_open(app, i);
+                frame(b, open ? PANEL : SHADOWED, app->cursor == i);
+                if (open) picture(p, choice_icon(p, c, c->choices[i]), b.x + b.w / 2, b.y + b.h / 2, fit(b));
+                else shape(p, choice_icon(p, c, c->choices[i]), b.x + b.w / 2, b.y + b.h / 2, fit(b));
             }
             break;
         }
@@ -544,15 +724,18 @@ void view_bottom(const App *app, float fps) {
             gfx_text(BOTTOM_W / 2, 10, 0.6f, CENTER, WHITE, "How dangerous?");
             for (int i = 0; i < p->danger_count; i++) {
                 Box b = app_danger_box(app, i);
-                frame(b, CARDS[i < 3 ? i ? 1 : 0 : i < 5 ? 2 : 3], app->cursor == i);
-                if (i > 5) snprintf(text, sizeof text, "Nightmare");
-                else snprintf(text, sizeof text, "Danger %d", i);
-                gfx_text(b.x + b.w / 2, b.y + 13, 0.6f, CENTER, WHITE, text);
+                bool open = app_danger_open(app, i);
+                frame(b, open ? CARDS[i < 3 ? i ? 1 : 0 : i < 5 ? 2 : 3] : PANEL, app->cursor == i);
+                danger_name(text, sizeof text, i);
+                gfx_text(b.x + b.w / 2, b.y + 13, 0.6f, CENTER, open ? WHITE : DIM, text);
+                if (!open) padlock(b.x + 8, b.y + 9, false, DIM);
             }
             {
                 Box b = app_danger_box(app, p->danger_count);
-                frame(b, app->endless ? (Color){44, 110, 60, 255} : PANEL, app->cursor == p->danger_count);
-                gfx_text(b.x + b.w / 2, b.y + 13, 0.55f, CENTER, WHITE, app->endless ? "Endless: on" : "Endless: off");
+                bool open = app_endless_open(app, app->cursor < p->danger_count ? app->cursor : app->danger);
+                frame(b, open && app->endless ? GO : PANEL, app->cursor == p->danger_count);
+                gfx_text(b.x + b.w / 2, b.y + 13, 0.55f, CENTER, open ? WHITE : DIM, !open ? "Endless" : app->endless ? "Endless: on" : "Endless: off");
+                if (!open) padlock(b.x + 8, b.y + 9, false, DIM);
             }
             break;
         case FIGHT: fight_bottom(app, fps); break;

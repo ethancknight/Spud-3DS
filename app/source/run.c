@@ -391,6 +391,7 @@ void run_begin_wave(Run *r) {
     memcpy(r->now, r->next, sizeof r->now);
     memset(r->next, 0, sizeof r->next);
     r->fruit_gains = r->burn_kills = 0;
+    r->feats.healed = r->feats.burned = r->feats.shot = 0;
     r->live.fighting = true;
     r->live.still = false;
     r->live.health = 1;
@@ -448,7 +449,7 @@ static int roll_tier(Run *r, int progress) {
 static bool item_allowed(const Run *r, int index) {
     const Item *item = &r->pack->items[index];
     int most = item->most;
-    if (r->banned[index]) return false;
+    if (r->banned[index] || r->no_item[index]) return false;
     if (r->wave > r->pack->wave_count) {    /* endless: no more things that pay for waiting, but characters can find everything */
         for (int i = 0; i < item->perks.bonus_count; i++) {
             const Bonus *b = &item->perks.bonuses[i];
@@ -505,6 +506,7 @@ static bool weapon_allowed(const Run *r, int index) {
 static bool weapon_offered(const Run *r, int index) {
     const Pack *p = r->pack;
     const Weapon *w = &p->weapons[index];
+    if (r->no_weapon[index]) return false;
     if (r->stats[NO_DUPLICATE_WEAPONS] > 0)
         for (int i = 0; i < r->weapon_count; i++) {
             const Weapon *held = &p->weapons[r->weapons[i]];
@@ -705,7 +707,7 @@ static void offer(Run *r, int place, bool weapon, int index) { r->offers[place] 
 /* Fisherman's shops always have a Bait. The first two shops need their weapons more. */
 static void offer_favorite(Run *r) {
     int favorite = r->pack->characters[r->character].always, free = 0, last = -1, weapons = 0;
-    if (favorite < 0 || r->banned[favorite]) return;
+    if (favorite < 0 || r->banned[favorite] || r->no_item[favorite]) return;
     for (int i = 0; i < OFFERS; i++) {
         if (r->offers[i].index < 0) { free++; last = i; }
         else if (r->offers[i].weapon) weapons++;
@@ -856,6 +858,7 @@ bool run_recycle(Run *r, int slot) {
     if (slot < 0 || slot >= r->weapon_count || r->weapon_count <= 1) return false;
     r->materials += run_recycle_value(r, slot);
     drop_weapon(r, slot);
+    r->feats.recycled++;
     run_refresh(r);
     return true;
 }
@@ -905,6 +908,8 @@ void run_start(Run *r, const Pack *p, int character, const int *weapons, int cou
     r->wave = 1;
     r->danger = danger;
     r->bans = (int)p->bans;
+    r->feats.end_health = -1;
+    r->feats.fastest_boss = 1e9f;
     plan_special_waves(r);
     r->plan = r->seed;
     plan_nightmare(r);
