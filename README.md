@@ -1,3 +1,5 @@
+HEAVILY AI ASSISTED.
+
 # Brotato to 3DS converter
 
 Turns a decompiled copy of **your own** Brotato into data for a 3DS program.
