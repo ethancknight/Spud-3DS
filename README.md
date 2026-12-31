@@ -15,7 +15,7 @@ of brotato. After exporting, it will give you a folder
 literally titled "brotato" with all of brotatos assets 
 and data. Do not modify this folder.
 -- Drag your EXE of brotato into GDRE tools. Once it finishes,
-  select "export" 
+  select "EXTRACT" which will create the "brotato" folder
 - Run the installer from the releases page. Point it 
 to your decompiled brotato folder. 
 - The installer will output a folder titled "3ds". The 
