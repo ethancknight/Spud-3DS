@@ -1,8 +1,7 @@
 # Brotato to 3DS converter
 
 Turns a decompiled copy of **your own** Brotato into data for a 3DS program.
-Nothing from Brotato is stored in this tool. The `output` folder does hold data
-from your copy, so keep that folder to yourself.
+Nothing from Brotato is stored in this tool.
 
 ## INSTALLATION
 
