@@ -1,11 +1,12 @@
 #include "app.h"
+#include "helper.h"
 
 #include <string.h>
 
 #define FACES_PER_ROW 9
 #define STARTERS_PER_ROW 6
 
-Box app_menu_box(const App *app, int i) { (void)app; return i == ON_UNLOCK ? (Box){8, 8, 40, 40} : (Box){70, 14 + (float)i * 54, 180, 46}; }
+Box app_menu_box(const App *app, int i) { (void)app; return i == ON_UNLOCK ? (Box){8, 8, 40, 40} : (Box){70, 8 + (float)i * 46, 180, 40}; }
 Box app_unlock_box(const App *app, int i) { (void)app; return (Box){40, 104 + (float)i * 45, 240, 39}; }
 Box app_shelf_tab(int i) { return (Box){4 + (float)i * 105, 2, 102, 22}; }
 Box app_option_box(const App *app, int i) { (void)app; return i == ON_BACK ? (Box){90, 203, 140, 32} : (Box){8, 28 + (float)i * 37, 304, 33}; }
@@ -98,6 +99,7 @@ void app_goals_met(const App *app, int *done, int *all) {
 /* Looks for goals that were just reached. quiet: without telling the player. */
 static void look_for_goals(App *app, bool quiet) {
     int fresh[NEWS];
+    if (app->test) return;
     bool playing = app->screen >= FIGHT && app->screen <= LOST_RUN;
     int found = goals_look(&app->progress, app->pack, playing ? &app->run : NULL, &app->records, fresh, NEWS);
     if (!found) return;
@@ -155,6 +157,7 @@ static void show(App *app, Screen screen) {
 static void ping(App *app) { noise_effect(&app->noises, app->pack, FX_PICKUP, 0); }
 
 static void keep_run(App *app, Screen screen) {
+    if (app->test || app->unsaved) return;
     save_run(&app->saved, &app->run, screen);
     app->has_saved = app->write_run = true;
     app->erase_run = false;
@@ -162,6 +165,7 @@ static void keep_run(App *app, Screen screen) {
 
 static void add_result(App *app, bool won) {
     const Run *run = &app->run;
+    if (app->test) return;
     app->best_before = save_best_danger(&app->records);
     int last = app->pack->wave_count, survived = run->wave > last ? run->wave - 1 : 0;
     save_result(&app->records, app->pack->characters[run->character].name, won && !app->counted, run->danger, survived);
@@ -174,33 +178,66 @@ static void add_result(App *app, bool won) {
 /* Once the last bosses are dead, an endless run counts as won however it ends. */
 static void end_run(App *app, bool won) {
     won |= app->run.beaten;
+    if (app->test) { show(app, won ? WON_RUN : LOST_RUN); return; }
     add_result(app, won);
-    app->has_saved = app->write_run = false;
-    app->erase_run = true;
+    app->playing = false;
+    if (!app->unsaved) {
+        app->has_saved = app->write_run = false;
+        app->erase_run = true;
+    }
     show(app, won ? WON_RUN : LOST_RUN);
 }
+
+static void coop_wait(App *app);
 
 /* After a fight: crates first, then level-ups, then the shop. */
 static void next_screen(App *app) {
     Run *run = &app->run;
     Screen next = SHOP;
-    look_for_goals(app, false);
-    app->write_progress = true;
+    if (!app->test) {
+        look_for_goals(app, false);
+        app->write_progress = true;
+    }
     if (run->crates_waiting + run->red_crates_waiting > 0) {
         run_open_crate(run);
         next = CRATE_SCREEN;
     } else if (run->levels_waiting > 0) {
         run_roll_choices(run);
         next = LEVEL_SCREEN;
+    } else if (app->coop.on) {      /* the shop opens for both at once */
+        app->coop.place = CHOSEN;
+        show(app, COOP_WAIT);
+        coop_wait(app);
+        return;
     } else run_open_shop(run);
     show(app, next);
     keep_run(app, next);
 }
 
+/* Both systems do exactly this, with the same two runs: the host's comes first. */
+static void start_coop_fight(App *app) {
+    Run *first = app->coop.host ? &app->run : &app->partner, *second = app->coop.host ? &app->partner : &app->run;
+    if (second->wave < first->wave) first->wave = second->wave;     /* one Hourglass turns back time for both */
+    run_join(second, first);
+    app->endless = first->endless;
+    show(app, FIGHT);
+    memset(&app->work, 0, sizeof app->work);
+    game_start(&app->game, first, second, &app->noises);
+    app->game.seat = !app->coop.host;
+    app->game.me = &app->game.players[app->game.seat];
+    app->playing = true;
+    coop_begin_fight(&app->coop);
+}
+
 static void start_fight(App *app) {
     show(app, FIGHT);
     keep_run(app, FIGHT);           /* coming back later starts this wave again */
-    game_start(&app->game, &app->run, &app->noises);
+    if (app->test) {
+        if (app->partner.wave < app->run.wave) helper_shop(&app->partner);
+        run_join(&app->partner, &app->run);
+        memset(&app->work, 0, sizeof app->work);
+    }
+    game_start(&app->game, &app->run, app->test ? &app->partner : NULL, &app->noises);
 }
 
 void app_start(App *app, const Pack *pack, uint32_t seed) {
@@ -211,6 +248,7 @@ void app_start(App *app, const Pack *pack, uint32_t seed) {
 }
 
 void app_loaded(App *app, bool strong) {
+    app->strong = strong;
     save_options_check(&app->options, app->pack, strong);
     app->has_saved = save_run_fits(&app->saved, app->pack);
     save_records_check(&app->records);
@@ -229,6 +267,7 @@ static const Goal *leaving_goal(const App *app) {
 static void leave_wave(App *app) {
     const Goal *goal = leaving_goal(app);
     const Game *g = &app->game;
+    if (app->test) return;
     app->progress.left_late = goal && g->phase == FIGHTING && app->run.wave >= goal->second && g->length - g->time <= (float)goal->first;
     app->write_progress = true;
 }
@@ -241,6 +280,8 @@ static void try_again(App *app) {
 }
 
 static void go_on(App *app) {
+    app->test = NO_TEST;
+    app->unsaved = false;
     app->run = app->saved.run;
     app->run.pack = app->pack;
     if (app->progress.left_late) try_again(app);
@@ -251,6 +292,11 @@ static void go_on(App *app) {
     app->counted = app->run.wave > app->pack->wave_count;
     if (app->saved.screen == FIGHT) start_fight(app);
     else show(app, (Screen)app->saved.screen);
+}
+
+static void leave_coop(App *app) {
+    coop_close(&app->coop);
+    app->playing = false;
 }
 
 /* ---- each screen ----------------------------------------------------------- */
@@ -320,7 +366,8 @@ static void menu(App *app, const Input *in) {
     rest.left = rest.right = rest.up = rest.down = false;
     if (inside(app_menu_box(app, ON_UNLOCK), in)) app->cursor = ON_UNLOCK;      /* one touch is enough */
     if (!browse(app, &rest, MENU_PLACES, 1, app_menu_box)) return;
-    if (app->cursor == ON_START) { show(app, TITLE); app->cursor = app->character; }
+    if (app->cursor == ON_COOP) { show(app, COOP_MENU); app->lost = NULL; }
+    else if (app->cursor == ON_START) { show(app, TITLE); app->cursor = app->character; }
     else if (app->cursor == ON_COLLECTION) { show(app, COLLECTION); fill_shelf(app, false); }
     else if (app->cursor == ON_OPTIONS) open_options(app);
     else if (app->cursor == ON_UNLOCK) { show(app, UNLOCK_SCREEN); app->cursor = ON_UNLOCK_BACK; app->asking = app->was_reset = false; }
@@ -387,8 +434,8 @@ static void collection(App *app, const Input *in) {
 }
 
 static void title(App *app, const Input *in) {
-    if (in->b) { show(app, MENU); return; }
-    if (app->has_saved && (in->x || inside((Box){0, 0, 320, 25}, in))) { go_on(app); return; }
+    if (in->b) { if (app->coop.on) leave_coop(app); show(app, MENU); return; }
+    if (app->has_saved && !app->coop.on && (in->x || inside((Box){0, 0, 320, 25}, in))) { go_on(app); return; }
     if (!browse(app, in, app->pack->character_count, FACES_PER_ROW, app_face_box)) return;
     if (!app_open(app, app->pack->characters[app->cursor].goal)) return;       /* the top screen says how to unlock it */
     app->character = app->cursor;
@@ -416,6 +463,12 @@ static void choose_weapon(App *app, const Input *in) {
 }
 
 static void open_danger_screen(App *app) {
+    if (app->coop.on && !app->coop.host) {      /* the host decides */
+        app->coop.place = CHOSEN;
+        show(app, COOP_WAIT);
+        return;
+    }
+    app->test = NO_TEST;
     show(app, DANGER_SCREEN);
     while (app->danger > 0 && !app_danger_open(app, app->danger)) app->danger--;
     app->cursor = app->danger;
@@ -423,7 +476,8 @@ static void open_danger_screen(App *app) {
 
 static void danger(App *app, const Input *in) {
     int count = app->pack->danger_count, at = app->cursor;
-    if (in->b) { show(app, TITLE); app->cursor = app->character; return; }
+    if (in->b) { app->test = NO_TEST; show(app, TITLE); app->cursor = app->character; return; }
+    if (in->select && !app->coop.on) app->test = (app->test + 1) % TESTS;
     if (in->left || in->right) at ^= 1;
     if (in->up) at -= 2;
     if (in->down) at += 2;
@@ -442,6 +496,19 @@ static void danger(App *app, const Input *in) {
     app->run.endless = app->endless && app_endless_open(app, app->danger);
     app->counted = app->progress.left_late = false;
     goals_prepare(&app->progress, &app->run);
+    app->unsaved = app->coop.on;
+    if (app->coop.on) {
+        coop_ready(&app->coop, &app->run);
+        show(app, COOP_WAIT);
+        return;
+    }
+    if (app->test) {
+        run_start(&app->partner, app->pack, app->character, app->picked, app->picked_count, app->danger, app->seed + 1);
+        if (app->test == TEST_LATE) {
+            helper_skip_to(&app->run, TEST_WAVE);
+            helper_skip_to(&app->partner, TEST_WAVE);
+        }
+    }
     start_fight(app);
 }
 
@@ -462,7 +529,51 @@ static void look_at_things(App *app, const Input *in) {
     app->looking = app->paused ? found : -1;
 }
 
+/* What comes after a fight that's over. skip: someone pressed A. True if the screen changed. */
+static bool after_fight(App *app, bool skip) {
+    const Game *g = &app->game;
+    bool won = g->phase == CLEARED;
+    if (g->phase == FIGHTING || (g->phase == DIED && g->phase_time <= 1.2f)) return false;
+    if (won && !(g->phase_time > 2.5f && !app->test) && !(skip && g->phase_time > 0.4f)) return false;
+    if (app->coop.on) coop_next_round(&app->coop);
+    if (!won) { end_run(app, false); return true; }
+    if (app->run.wave >= app->pack->wave_count && !app->run.endless) { end_run(app, true); return true; }
+    if (app->run.beaten && !app->counted) add_result(app, true);
+    next_screen(app);
+    return true;
+}
+
+/* Pausing is a press like any other here, so both systems stop at the same step. */
+static void coop_fight(App *app, const Input *in) {
+    Press both[MAX_PLAYERS];
+    bool fighting = app->game.phase == FIGHTING;
+    int buttons = in->a && !fighting ? PRESS_SKIP : 0;
+    if (app->paused && app->looking < 0 && in->x) { open_options(app); return; }
+    if (app->paused && app->looking < 0 && in->select) { leave_coop(app); show(app, MENU); return; }
+    if (in->start || (app->paused && (in->a || (app->looking >= 0 && in->b)))) buttons |= PRESS_PAUSE;
+    else {
+        bool was = app->paused;
+        int before = app->looking;
+        look_at_things(app, in);        /* touching something shows it, and touching it again goes on */
+        if (app->looking != before && was != app->paused) buttons |= PRESS_PAUSE;
+        app->paused = was;
+    }
+    if (!coop_press(&app->coop, in->stick, buttons, both)) return;
+    if ((both[0].buttons | both[1].buttons) & PRESS_PAUSE) {
+        app->paused = !app->paused;
+        if (!app->paused) app->looking = -1;
+    }
+    if (!app->paused) {
+        Vec sticks[MAX_PLAYERS];
+        for (int i = 0; i < MAX_PLAYERS; i++) sticks[i] = (Vec){(float)both[i].x / 100, (float)both[i].y / 100};
+        game_step(&app->game, sticks);
+    }
+    coop_stepped(&app->coop, &app->game);
+    if (!app->paused) after_fight(app, (both[0].buttons | both[1].buttons) & PRESS_SKIP);
+}
+
 static void fight(App *app, const Input *in) {
+    if (app->coop.on) { coop_fight(app, in); return; }
     Game *g = &app->game;
     bool looking = app->looking >= 0;
     if (in->start || (app->paused && in->a) || (looking && in->b)) {
@@ -471,16 +582,14 @@ static void fight(App *app, const Input *in) {
         if (!app->paused) return;
     } else if (app->paused && !looking && in->select) { end_run(app, false); return; }
     else if (app->paused && !looking && in->x) { open_options(app); return; }
-    else if (app->paused && !looking && in->b) { leave_wave(app); show(app, TITLE); app->cursor = app->character; return; }
+    else if (app->paused && !looking && in->b && !app->unsaved) { leave_wave(app); app->test = NO_TEST; show(app, TITLE); app->cursor = app->character; return; }
     look_at_things(app, in);
     if (app->paused) return;
-    game_step(g, in->stick);
-    if (g->phase == DIED && g->phase_time > 1.2f) { end_run(app, false); return; }
-    if (g->phase == CLEARED && (g->phase_time > 2.5f || (in->a && g->phase_time > 0.4f))) {
-        if (app->run.wave >= app->pack->wave_count && !app->run.endless) { end_run(app, true); return; }
-        if (app->run.beaten && !app->counted) add_result(app, true);
-        next_screen(app);
-    }
+    Vec sticks[MAX_PLAYERS] = {{0, 0}};
+    sticks[g->seat] = in->stick;
+    if (app->test) sticks[1] = helper_walk(g, 1);
+    game_step(g, sticks);
+    after_fight(app, in->a);
 }
 
 static void crate(App *app, const Input *in) {
@@ -548,12 +657,92 @@ static void shop(App *app, const Input *in) {
         if (app->cursor >= ON_WEAPON + run->weapon_count) app->cursor = ON_WEAPON + run->weapon_count - 1;
     } else if (at == ON_REROLL) {
         if (act && run_reroll(run)) ping(app);
+    } else if (in->x && app->coop.on && !app->coop.host) {      /* endless is up to the host */
     } else if (in->x && run_next_wave(run) <= app->pack->wave_count) {
         if (run->endless || app_endless_open(app, run->danger)) run->endless = app->endless = !run->endless;
     } else if (act) {
         run_leave_shop(run);
-        start_fight(app);
+        if (app->coop.on) {
+            coop_ready(&app->coop, run);
+            show(app, COOP_WAIT);
+        } else start_fight(app);
     }
+}
+
+/* ---- playing together ---------------------------------------------------------- */
+
+static void coop_menu(App *app, const Input *in) {
+    if (in->b) { show(app, MENU); app->cursor = ON_COOP; return; }
+    if (!browse(app, in, COOP_PLACES, 1, app_unlock_box)) return;
+    if (app->cursor == ON_COOP_BACK) { show(app, MENU); app->cursor = ON_COOP; return; }
+    coop_open(&app->coop, app->cursor == ON_HOST, app->pack->mark);
+    show(app, COOP_LOOK);
+}
+
+static void coop_look(App *app, const Input *in) {
+    if (in->b) { leave_coop(app); show(app, COOP_MENU); return; }
+    if (!app->coop.met) return;
+    show(app, TITLE);
+    app->cursor = app->character;
+}
+
+/* Goes on as soon as the other player is where you are. */
+static void coop_wait(App *app) {
+    Coop *c = &app->coop;
+    if (c->place == CHOSEN && !app->playing) {      /* the host's run says which Danger level */
+        if (!coop_take(c, app->pack, &app->partner)) return;
+        app->danger = app->partner.danger;
+        app->seed = app->seed * 1664525u + 1013904223u + (uint32_t)(app->time * 1000);
+        run_start(&app->run, app->pack, app->character, app->picked, app->picked_count, app->danger, app->seed);
+        app->counted = app->progress.left_late = false;
+        goals_prepare(&app->progress, &app->run);
+        app->unsaved = true;
+        coop_ready(c, &app->run);
+    }
+    if (c->place == CHOSEN) {
+        if (!coop_reached(c, CHOSEN)) return;
+        run_open_shop(&app->run);
+        show(app, SHOP);
+    } else if (coop_take(c, app->pack, &app->partner)) start_coop_fight(app);
+}
+
+/* The connection ended. You can finish the run alone. */
+static void coop_lost(App *app, const Input *in) {
+    Game *g = &app->game;
+    if (app->time < 0.5f) return;
+    if (in->b || (in->a && !app->playing)) { app->playing = false; show(app, MENU); return; }
+    if (!in->a) return;
+    Place place = app->coop.place;
+    if (app->lost_from == COOP_WAIT && place == READY) { start_fight(app); return; }
+    if (app->lost_from == COOP_WAIT) { run_open_shop(&app->run); show(app, SHOP); return; }
+    show(app, app->lost_from == OPTIONS ? FIGHT : app->lost_from);
+    if (app->screen != FIGHT) return;
+    app->paused = g->phase == FIGHTING;
+    Player *other = &g->players[!g->seat];
+    if (other->down) return;
+    other->down = true;
+    other->health = other->walk = 0;
+    if (g->phase == FIGHTING && g->players[g->seat].down) { g->phase = DIED; g->phase_time = 0; }
+}
+
+void app_receive(App *app, uint32_t clock) {
+    Coop *c = &app->coop;
+    if (!c->on) return;
+    coop_receive(c, clock);
+    if (!c->gone) return;
+    app->lost = c->problem;
+    app->lost_from = app->screen;
+    coop_close(c);
+    /* A finished run stays on the screen, and so do its results. */
+    if (app->screen == COOP_LOOK) show(app, COOP_MENU);
+    else if (app->screen != WON_RUN && app->screen != LOST_RUN) show(app, COOP_LOST);
+}
+
+void app_send(App *app, uint32_t clock) { coop_send(&app->coop, clock); }
+
+bool app_high(const App *app) {
+    bool together = app->coop.on || app->playing || app->screen == COOP_MENU;
+    return app->options.high && (app->strong || !together);
 }
 
 void app_step(App *app, const Input *in) {
@@ -571,7 +760,14 @@ void app_step(App *app, const Input *in) {
         case CRATE_SCREEN: crate(app, in); break;
         case LEVEL_SCREEN: level(app, in); break;
         case SHOP: shop(app, in); break;
+        case COOP_MENU: coop_menu(app, in); break;
+        case COOP_LOOK: coop_look(app, in); break;
+        case COOP_WAIT:
+            if (in->select) { leave_coop(app); show(app, MENU); }
+            else coop_wait(app);
+            break;
+        case COOP_LOST: coop_lost(app, in); break;
         case WON_RUN:
-        case LOST_RUN: if (app->time > 0.5f && (in->a || in->touched)) { show(app, TITLE); app->cursor = app->character; } break;
+        case LOST_RUN: if (app->time > 0.5f && (in->a || in->touched)) { app->test = NO_TEST; show(app, TITLE); app->cursor = app->character; } break;
     }
 }

@@ -2,19 +2,21 @@
 #ifndef APP_H
 #define APP_H
 
+#include "coop.h"
 #include "game.h"
 #include "goals.h"
 
 #define ITEMS_PER_PAGE 15       /* on the bottom screen during a fight */
 
 typedef enum { MENU, OPTIONS, TITLE, WEAPON_SCREEN, DANGER_SCREEN, FIGHT, CRATE_SCREEN, LEVEL_SCREEN, SHOP, WON_RUN, LOST_RUN,
-               COLLECTION, UNLOCK_SCREEN } Screen;     /* saved runs remember these numbers, so new ones go last */
+               COLLECTION, UNLOCK_SCREEN, COOP_MENU, COOP_LOOK, COOP_WAIT, COOP_LOST } Screen;     /* saved runs remember these numbers, so new ones go last */
 
 enum { ON_MUSIC, ON_SOUNDS, ON_RESOLUTION, ON_ZOOM, ON_BACK, OPTION_PLACES };
 
-enum { ON_START, ON_COLLECTION, ON_OPTIONS, ON_EXIT, ON_UNLOCK, MENU_PLACES };
+enum { ON_START, ON_COOP, ON_COLLECTION, ON_OPTIONS, ON_EXIT, ON_UNLOCK, MENU_PLACES };
 /* On the unlock screen. When it asks if you're sure, "no" is where the reset button was. */
 enum { ON_EVERYTHING, ON_RESET, ON_UNLOCK_BACK, UNLOCK_PLACES, ON_NO = ON_RESET, ON_YES = ON_UNLOCK_BACK };
+enum { ON_HOST, ON_JOIN, ON_COOP_BACK, COOP_PLACES };     /* the same boxes as on the unlock screen */
 #define SHELF_PLACES 54         /* things on one page of the collection */
 #define NEWS 24
 #define NEWS_SECONDS 3.5f
@@ -31,6 +33,12 @@ typedef struct {
 } Input;
 
 typedef struct { float x, y, w, h; } Box;
+
+/* The hidden two-player test: SELECT on the Danger screen. A computer plays along,
+   nothing is saved, and the screen shows how much work a fight is. */
+enum { NO_TEST, TEST_FROM_START, TEST_LATE, TESTS };
+#define TEST_WAVE 17            /* where TEST_LATE starts */
+typedef struct { float game, worst_game, drawing, worst_drawing; int frames, slow; } Work;     /* times in milliseconds */
 
 typedef struct {
     const Pack *pack;
@@ -60,13 +68,25 @@ typedef struct {
     bool no_high;                   /* high resolution was tried but can't be used */
     float time;                     /* on this screen */
     uint32_t seed;
-    Run run;
+    Coop coop;
+    bool strong;                    /* a New 3DS */
+    bool unsaved;                   /* this run was played together, so it can't be continued later */
+    bool playing;                   /* a co-op run has started and isn't over */
+    const char *lost;               /* why the connection ended */
+    Screen lost_from;
+    Run run, partner;
+    int test;
+    Work work;                      /* main.c measures this */
     Game game;
     Noises noises;
 } App;
 
 void app_start(App *app, const Pack *pack, uint32_t seed);
 void app_step(App *app, const Input *input);
+/* For playing together: before and after the steps of every frame. clock is in microseconds. */
+void app_receive(App *app, uint32_t clock);
+void app_send(App *app, uint32_t clock);
+bool app_high(const App *app);      /* whether to use high resolution now. Too slow for co-op on an old 3DS */
 void app_loaded(App *app, bool strong);     /* after main.c filled in what it read. strong: a New 3DS */
 void app_keep(App *app);            /* before quitting: keeps the shop as you left it */
 

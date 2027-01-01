@@ -121,6 +121,18 @@ static void forget_presses(Input *in) {
     in->stick = stick;
 }
 
+static uint32_t microseconds(void) { return (uint32_t)(svcGetSystemTick() / (SYSCLOCK_ARM11 / 1000000.0)); }
+
+static bool fighting(void) { return app.screen == FIGHT && !app.paused && app.game.phase == FIGHTING && app.game.time > 1; }
+
+/* How long something took, for the two-player test. */
+static void measure(u64 before, float *usual, float *worst) {
+    float took = (float)((double)(svcGetSystemTick() - before) / CPU_TICKS_PER_MSEC);
+    if (!fighting()) return;
+    *usual += (took - *usual) * 0.02f;
+    if (took > *worst) *worst = took;
+}
+
 static void play(void) {
     float fps = 60, owed = 0;
     u64 last = osGetTime();
@@ -134,23 +146,34 @@ static void play(void) {
     APT_CheckNew3DS(&strong);
     app_loaded(&app, strong);
     int music = -1;
+    bool linked = false;
     while (aptMainLoop() && !app.quit) {
         hidScanInput();
         Input now_in = read_input();
         u64 now = osGetTime();
         float passed = (float)(now - last) / 1000.0f;
         last = now;
+        if (fighting()) { app.work.frames++; app.work.slow += passed > 0.021f; }
         if (passed > 0) fps += (1 / passed - fps) * 0.05f;
         /* Keep game speed steady even if drawing is slow, within reason. */
         owed = fminf(owed + passed, STEP * 4);
         in = now_in;
         bool stepped = false;
+        if (app.coop.on != linked) {    /* closing the lid or the HOME Menu would cut the connection */
+            linked = app.coop.on;
+            aptSetHomeAllowed(!linked);
+            aptSetSleepAllowed(!linked);
+        }
+        app_receive(&app, microseconds());
         for (; owed >= STEP * 0.9f || !stepped; owed -= STEP) {
+            u64 before = svcGetSystemTick();
             app_step(&app, &in);
             forget_presses(&in);
+            measure(before, &app.work.game, &app.work.worst_game);
             stepped = true;
         }
-        if (app.options.high != gfxIsWide() && !gfx_set_high(&pack, ART_FILE, app.options.high)) {
+        app_send(&app, microseconds());
+        if (app_high(&app) != gfxIsWide() && !gfx_set_high(&pack, ART_FILE, app_high(&app))) {
             app.options.high = false;
             app.no_high = true;
         }
@@ -159,12 +182,17 @@ static void play(void) {
         do_saving();
 
         gfx_frame_begin();
+        u64 before = svcGetSystemTick();
         gfx_target_top();
         view_top(&app);
         gfx_target_bottom();
         view_bottom(&app, fps);
+        measure(before, &app.work.drawing, &app.work.worst_drawing);
         gfx_frame_end();
     }
+    coop_close(&app.coop);
+    aptSetHomeAllowed(true);
+    aptSetSleepAllowed(true);
     app_keep(&app);
     do_saving();
 }

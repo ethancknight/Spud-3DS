@@ -26,10 +26,13 @@ static float follow(float target, float arena, float screen) {
     return clamp(target - screen / 2, -margin, arena + margin - screen);
 }
 
+/* g->me is whose screen this is. */
 static Camera camera(const Game *g, float zoom) {
     float s = g->pack->scale * zoom;
-    return (Camera){roundf(follow(g->at.x * s, g->zone_w * s, TOP_W)),
-                    roundf(follow((g->at.y - 24) * s, g->zone_h * s, SCREEN_H)), s, zoom};
+    const Player *who = g->me;
+    for (int i = 0; i < g->player_count; i++) if (who->down && !g->players[i].down) who = &g->players[i];      /* watch the other one */
+    return (Camera){roundf(follow(who->at.x * s, g->zone_w * s, TOP_W)),
+                    roundf(follow((who->at.y - 24) * s, g->zone_h * s, SCREEN_H)), s, zoom};
 }
 
 static bool on_screen(const Camera *c, Vec at, float room) {
@@ -63,7 +66,7 @@ static uint32_t scramble(uint32_t n) {
 
 static void draw_ground(const Game *g, const Camera *c) {
     const Pack *p = g->pack;
-    int which = (int)(g->run->plan % (uint32_t)p->ground_count), first = p->grounds[which].first, count = p->grounds[which].count;
+    int which = (int)(g->me->run->plan % (uint32_t)p->ground_count), first = p->grounds[which].first, count = p->grounds[which].count;
     float tile = p->sprites[first].width * c->scale;
     float w = g->zone_w * c->scale, h = g->zone_h * c->scale;
     Color edge = solid(p->grounds[which].edge), dark = {edge.r / 3, edge.g / 3, edge.b / 3, 255};
@@ -96,46 +99,60 @@ static void draw_enemy(const Game *g, const Camera *c, const Enemy *e) {
         if (g->pack->spr_orbit >= 0) art(g->pack, c, g->pack->spr_orbit, game_orbit_spot(g, e, i), false, 1, 1, 0, WHITE);
 }
 
-static void draw_weapon(const Game *g, const Camera *c, int slot) {
-    const Held *h = &g->held[slot];
-    const Weapon *w = &g->pack->weapons[g->run->weapons[slot]];
+static void draw_weapon(const Game *g, const Camera *c, const Player *who, int slot) {
+    const Held *h = &who->held[slot];
+    const Weapon *w = &g->pack->weapons[who->run->weapons[slot]];
     /* Guns that reload every few shots only look empty during the long wait. */
     bool empty = w->empty >= 0 && h->wait > 0 && (w->reload_every <= 0 || h->reloading);
     const Sprite *s = &g->pack->sprites[empty ? w->empty : w->sprite];
     float kick = w->recoil_time > 0 ? w->recoil * h->kick / w->recoil_time : 0;
-    SwingPose pose = game_swing(g, slot);
+    SwingPose pose = game_swing(g, who, slot);
     float angle = h->angle + pose.turn, co = cosf(angle), si = sinf(angle);
     /* Aiming left turns the weapon over, so mirror it top to bottom to match. */
     float flip = cosf(h->angle) < 0 ? -1 : 1;
     float x = s->off_x, y = s->off_y * flip, ahead = w->art.x - kick + pose.at.x, aside = w->art.y * flip + pose.at.y;
-    Vec spot = game_weapon_spot(g, slot), aim = {cosf(h->angle), sinf(h->angle)};
+    Vec spot = game_weapon_spot(g, who, slot), aim = {cosf(h->angle), sinf(h->angle)};
     spot.x += aim.x * ahead - aim.y * aside;
     spot.y += aim.y * ahead + aim.x * aside;
     gfx_sprite(s, (spot.x + x * co - y * si) * c->scale - c->x, (spot.y + x * si + y * co) * c->scale - c->y,
                c->zoom, flip * c->zoom, angle, WHITE);
 }
 
-static void draw_player(const Game *g, const Camera *c) {
+static void draw_player(const Game *g, const Camera *c, const Player *who) {
     const Pack *p = g->pack;
-    if (g->safe > 0 && g->phase == FIGHTING && (int)(g->safe * 20) % 2) return;
-    bool moving = g->walk > 0;
-    float beat = moving ? g->walk : g->phase_time * 4;
-    float bob = sinf(moving ? beat * 2 : beat) * (moving ? 0.06f : 0.025f), side = g->faces_left ? -1 : 1;
-    Vec middle = {g->at.x + p->player_center.x * side, g->at.y + p->player_center.y};
-    draw_shadow(c, g->at, 62);
+    Color tint = who->down ? (Color){150, 150, 170, 110} : WHITE;
+    if (who->down && g->player_count == 1) return;
+    if (who->safe > 0 && !who->down && g->phase == FIGHTING && (int)(who->safe * 20) % 2) return;
+    bool moving = who->walk > 0;
+    float beat = moving ? who->walk : g->phase_time * 4;
+    float bob = sinf(moving ? beat * 2 : beat) * (moving ? 0.06f : 0.025f), side = who->faces_left ? -1 : 1;
+    Vec middle = {who->at.x + p->player_center.x * side, who->at.y + p->player_center.y};
+    draw_shadow(c, who->at, 62);
     for (int i = 0; i < p->leg_count; i++) {
         const Leg *leg = &p->legs[i];
         float swing = moving ? sinf(beat + (i ? 3.14159265f : 0)) * 0.6f : 0;
         float lx = leg->art.x * side, ly = leg->art.y;
         Vec at = {middle.x + leg->joint.x * side + lx * cosf(swing) - ly * sinf(swing),
                   middle.y + leg->joint.y + lx * sinf(swing) + ly * cosf(swing)};
-        art(g->pack, c, leg->sprite, at, g->faces_left, 1, 1, swing, WHITE);
+        art(g->pack, c, leg->sprite, at, who->faces_left, 1, 1, swing, tint);
     }
     middle.y -= bob * 30;
-    const Character *who = &p->characters[g->run->character];
-    for (int i = 0; i < who->part_count; i++)
-        art(g->pack, c, who->parts[i], middle, g->faces_left, 1 - bob, 1 + bob, 0, WHITE);
-    for (int i = 0; i < g->run->weapon_count; i++) draw_weapon(g, c, i);
+    const Character *looks = &p->characters[who->run->character];
+    for (int i = 0; i < looks->part_count; i++)
+        art(g->pack, c, looks->parts[i], middle, who->faces_left, 1 - bob, 1 + bob, 0, tint);
+    if (who->down) return;
+    for (int i = 0; i < who->run->weapon_count; i++) draw_weapon(g, c, who, i);
+}
+
+/* Where the other player is, also when that's past the edge of the screen. */
+static void draw_partner_mark(const Camera *c, const Player *who) {
+    float x = who->at.x * c->scale - c->x, y = (who->at.y - 100) * c->scale - c->y;
+    bool away = x < 0 || x > TOP_W || y < -10 || y > SCREEN_H;
+    x = clamp(x, 12, TOP_W - 12);
+    y = clamp(y, away && x < 130 ? 96 : 12, SCREEN_H - 12);        /* not over your own health */
+    Color blue = {90, 170, 255, 255};
+    if (away) gfx_oval(x - 9, y - 9, 18, 18, blue);
+    outlined(x, y - 9, 0.5f, CENTER, away ? WHITE : blue, who->down ? "x" : "2");
 }
 
 static void draw_drop(const Game *g, const Camera *c, int i) {
@@ -183,26 +200,34 @@ static void draw_popup(const Camera *c, const Popup *n) {
 static void draw_hud(const Game *g) {
     char text[48];
     const Pack *p = g->pack;
-    int most = run_max_hp(g->run);
+    int most = run_max_hp(g->me->run);
     gfx_rect(6, 6, 104, 16, INK);
-    gfx_rect(8, 8, 100 * clamp(g->health / (float)most, 0, 1), 12, RED);
-    snprintf(text, sizeof text, "%d / %d", (int)ceilf(g->health), most);
+    gfx_rect(8, 8, 100 * clamp(g->me->health / (float)most, 0, 1), 12, RED);
+    snprintf(text, sizeof text, "%d / %d", (int)ceilf(g->me->health), most);
     outlined(58, 6, 0.45f, CENTER, WHITE, text);
     gfx_rect(6, 23, 104, 7, INK);
-    gfx_rect(8, 25, 100 * clamp(g->run->xp / run_xp_needed(g->run), 0, 1), 3, GREEN);
-    snprintf(text, sizeof text, "Lv %d", g->run->level);
+    gfx_rect(8, 25, 100 * clamp(g->me->run->xp / run_xp_needed(g->me->run), 0, 1), 3, GREEN);
+    snprintf(text, sizeof text, "Lv %d", g->me->run->level);
     outlined(114, 14, 0.45f, LEFT, WHITE, text);
 
     gfx_sprite(&p->sprites[p->spr_material_icon], 16, 42, 1, 1, 0, solid(p->material_color));
-    snprintf(text, sizeof text, g->run->bag ? "%d  (+%d)" : "%d", g->run->materials, g->run->bag);
+    snprintf(text, sizeof text, g->me->run->bag ? "%d  (+%d)" : "%d", g->me->run->materials, g->me->run->bag);
     outlined(28, 33, 0.55f, LEFT, GREEN, text);
-    for (int i = 0; i < g->run->crates_waiting + g->run->red_crates_waiting && i < 5; i++)
+    for (int i = 0; i < g->me->run->crates_waiting + g->me->run->red_crates_waiting && i < 5; i++)
         gfx_sprite(&p->sprites[p->spr_crate], 18 + (float)i * 18, 62, 0.6f, 0.6f, 0, WHITE);
-    for (int i = 0; i < g->run->levels_waiting && i < 5; i++)
+    for (int i = 0; i < g->me->run->levels_waiting && i < 5; i++)
         outlined(TOP_W - 8 - (float)i * 12, 4, 0.6f, RIGHT, GOLD, "^");
 
+    for (int i = 0; i < g->player_count; i++) {
+        const Player *other = &g->players[i];
+        if (other == g->me) continue;
+        gfx_rect(6, 74, 74, 9, INK);
+        gfx_rect(8, 76, 70 * clamp(other->health / (float)run_max_hp(other->run), 0, 1), 5, (Color){90, 170, 255, 255});
+        if (g->me->down && g->phase == FIGHTING) outlined(TOP_W / 2, 100, 0.55f, CENTER, WHITE, "You're down until this wave ends");
+    }
+
     float left = clamp(g->length - g->time, 0, 9999);
-    snprintf(text, sizeof text, "Wave %d", g->run->wave);
+    snprintf(text, sizeof text, "Wave %d", g->me->run->wave);
     outlined(TOP_W / 2, 3, 0.5f, CENTER, WHITE, text);
     snprintf(text, sizeof text, "%d", (int)ceilf(left));
     outlined(TOP_W / 2, 16, 0.8f, CENTER, left <= 5 ? RED : WHITE, text);
@@ -216,8 +241,8 @@ static void draw_hud(const Game *g) {
         outlined(TOP_W / 2, y - 15, 0.45f, CENTER, WHITE, p->kinds[boss->kind].name);
     }
     if (g->time >= 3) return;
-    int special = run_special(g->run, g->run->wave);
-    const char *news = g->elites > 1 ? "Elites!" : g->elites ? "Elite!" : special >= 0 && g->run->horde[special] && g->endless <= 0 ? "Horde!" : NULL;
+    int special = run_special(g->me->run, g->me->run->wave);
+    const char *news = g->elites > 1 ? "Elites!" : g->elites ? "Elite!" : special >= 0 && g->me->run->horde[special] && g->endless <= 0 ? "Horde!" : NULL;
     if (news) outlined(TOP_W / 2, 50, 0.7f, CENTER, RED, news);
     if (g->hail || g->light > 0) outlined(TOP_W / 2, 76, 0.55f, CENTER, WHITE, g->hail ? "Watch out for flying shots" : "Fog");
 }
@@ -255,7 +280,7 @@ static void draw_fog(const Game *g, const Camera *c) {
 #define LIGHT(where, size) do { \
         if (count < MAX_LIGHTS && on_screen(c, where, (size) * c->scale)) { \
             lights[count].x = (where).x * c->scale - c->x; lights[count].y = (where).y * c->scale - c->y; lights[count++].radius = (size) * c->scale; } } while (0)
-    LIGHT(g->at, g->light);
+    for (int i = 0; i < g->player_count; i++) if (!g->players[i].down) LIGHT(g->players[i].at, g->light);
     for (int i = 0; i < g->pet_count; i++) if (g->pets[i].type != JELLYSHIELD) LIGHT(g->pets[i].at, 170);
     for (int i = 0; i < MAX_BUILT; i++) if (g->built[i].on) LIGHT(g->built[i].at, 150);
     for (int i = 0; i < MAX_BLASTS; i++) if (g->blasts[i].on) LIGHT(g->blasts[i].at, g->blasts[i].radius * 1.4f);
@@ -332,13 +357,14 @@ void view_world(const Game *g, float zoom) {
 
     for (int i = 0; i < MAX_BUILT; i++) if (g->built[i].on && on_screen(c, g->built[i].at, 40)) draw_built(g, c, &g->built[i]);
     for (int i = 0; i < g->pet_count; i++) if (on_screen(c, g->pets[i].at, 120)) draw_pet(g, c, &g->pets[i]);
-    bool player_drawn = g->phase == DIED;
+    bool drawn[MAX_PLAYERS] = {false};
     for (int i = 0; i < count; i++) {
         const Enemy *e = &g->enemies[order[i]];
-        if (!player_drawn && e->at.y > g->at.y) { draw_player(g, c); player_drawn = true; }
+        for (int n = 0; n < g->player_count; n++)
+            if (!drawn[n] && e->at.y > g->players[n].at.y) { draw_player(g, c, &g->players[n]); drawn[n] = true; }
         draw_enemy(g, c, e);
     }
-    if (!player_drawn) draw_player(g, c);
+    for (int n = 0; n < g->player_count; n++) if (!drawn[n]) draw_player(g, c, &g->players[n]);
 
     for (int i = 0; i < 8; i++) if (g->beams[i].on) draw_beam(g, c, &g->beams[i]);
     for (int i = 0; i < MAX_BLASTS; i++) if (g->blasts[i].on) draw_blast(c, &g->blasts[i]);
@@ -353,5 +379,6 @@ void view_world(const Game *g, float zoom) {
     if (g->light > 0 && g->phase == FIGHTING) draw_fog(g, c);
     for (int i = 0; i < MAX_POPUPS; i++)
         if (g->popups[i].on && on_screen(c, g->popups[i].at, 20)) draw_popup(c, &g->popups[i]);
+    for (int n = 0; n < g->player_count; n++) if (&g->players[n] != g->me) draw_partner_mark(c, &g->players[n]);
     draw_hud(g);
 }

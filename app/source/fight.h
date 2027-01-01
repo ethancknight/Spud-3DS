@@ -18,8 +18,9 @@ static inline float length(Vec a) { return sqrtf(dot(a, a)); }
 static inline float clamp(float v, float low, float high) { return v < low ? low : v > high ? high : v; }
 static inline float cool(float v) { return v > STEP ? v - STEP : 0; }
 static inline bool within(Vec a, Vec b, float reach) { Vec d = sub(a, b); return dot(d, d) <= reach * reach; }
-static inline float luck(Game *g) { return run_random(g->run); }
-static inline float between(Game *g, float low, float high) { return run_between(g->run, low, high); }
+/* All of a fight's chance comes from one place, so two systems roll the same. */
+static inline float luck(Game *g) { return run_random(g->players[0].run); }
+static inline float between(Game *g, float low, float high) { return run_between(g->players[0].run, low, high); }
 static inline bool targetable(const Enemy *e) { return e->on && e->warning <= 0; }
 static inline Vec hurt_spot(const Pack *p, const Enemy *e) { return add(e->at, p->kinds[e->kind].hurt.at); }
 static inline Vec keep_inside(const Game *g, Vec at, float edge) {
@@ -38,7 +39,14 @@ typedef struct {
     bool pet;
 } Blow;
 
+/* Does something for every player still standing, who is g->me meanwhile. */
+#define EACH_PLAYER(g) for (Player *was_ = (g)->me, *p_ = (g)->players; p_ || ((g)->me = was_, false); \
+                            p_ = p_ + 1 < (g)->players + (g)->player_count ? p_ + 1 : NULL) \
+                           if (!((g)->me = p_)->down)
+
 /* game.c */
+Player *closest(Game *g, Vec from);                 /* the nearest player still standing */
+float team(const Game *g, int stat);               /* that stat of both players added up */
 void hit_enemy(Game *g, Enemy *e, Blow blow);
 Enemy *nearest(Game *g, Vec from, float reach, const int *skip, int skip_count);
 Enemy *nearest_edge(Game *g, Vec from, float least, float reach, float *far);
@@ -54,7 +62,7 @@ void take_material(Game *g, int value, bool doubled);
 /* pets.c */
 void pets_add(Game *g, const Perks *from, const Power *power, int count);
 void pets_run(Game *g);
-Vec pets_bait(const Game *g, Vec from);             /* the closest thing enemies want to attack */
+Vec pets_bait(Game *g, Vec from);             /* the closest thing enemies want to attack */
 bool pets_take_hit(Game *g, Vec at, float radius);  /* a Scapegoat was there */
 bool pets_block(Game *g, Vec at, float radius);     /* a Jellyshield was there */
 

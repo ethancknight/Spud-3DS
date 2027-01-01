@@ -67,6 +67,8 @@ float run_random(Run *run);                             /* 0 up to, not includin
 float run_between(Run *run, float low, float high);
 
 void run_start(Run *run, const Pack *pack, int character, const int *weapons, int count, int danger, uint32_t seed);
+/* For a second player: the same elites, hordes, fog and so on as the first. */
+void run_join(Run *run, const Run *first);
 /* Everything that does something: the character, held weapons, then items.
    Returns NULL past the end. copies is how many of it you have. */
 const Perks *run_perks(const Run *run, int index, int *copies);

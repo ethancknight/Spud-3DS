@@ -17,9 +17,12 @@
 #define MAX_BLASTS 24
 #define MAX_BUILT 64
 #define MAX_ACTIVE 64
+#define MAX_PLAYERS 2
 #define STEP (1.0f / 60.0f)
 
 typedef enum { FIGHTING, CLEARED, DIED } Phase;
+
+/* "who" in the things below is the player they belong to: a place in players. */
 
 typedef struct {
     bool on, faces_left, buffed;
@@ -40,12 +43,13 @@ typedef struct {
     uint32_t near_healers;      /* which healers' circles it is inside, by their place in the list */
     float burn_damage, burn_wait, slowed, chill, weak_left;     /* slowed: speed lost for now, chill: % for good */
     bool near_bot;
+    int burner;                 /* who set it on fire */
 } Enemy;
 
 typedef struct {
     bool on, crit, slows, structure, pet, bounced;
     const Weapon *weapon;
-    int slot;                   /* the held weapon it came from, or -1 */
+    int slot, who;              /* slot: the held weapon it came from, or -1 */
     Vec at, dir;
     float left, damage, speed;  /* left: distance to fly */
     int pierce, bounce, hit_count, hits[MAX_PIERCED];
@@ -55,13 +59,13 @@ typedef struct {
 typedef struct { bool on, turns; int sprite, owner; Vec at, speed; float damage, left, delay, angle, is_long, radius; bool hail; Vec sway, sway_speed; float age; } Shot;
 
 typedef enum { MATERIAL, FRUIT, CRATE, RED_CRATE } DropType;
-typedef struct { bool on, pulled; DropType type; Vec at; float speed; int value; } Drop;
+typedef struct { bool on, pulled; DropType type; Vec at; float speed; int value, who; } Drop;
 typedef enum { NORMAL_HIT, CRIT_HIT, PLAYER_HIT, HEALED } PopupType;
 typedef struct { bool on; PopupType type; Vec at; float age; int amount; } Popup;
 /* quiet: sets off no "on hit" items */
-typedef struct { bool on, done, crit, quiet; int skip; Vec at; float radius, damage, age; } Blast;
+typedef struct { bool on, done, crit, quiet; int skip; Vec at; float radius, damage, age; int who; } Blast;
 /* Turrets, landmines and gardens */
-typedef struct { bool on, faces_left, pressed; Action type; const Weapon *weapon; Vec at; float wait, pop; } Built;
+typedef struct { bool on, faces_left, pressed; Action type; const Weapon *weapon; Vec at; float wait, pop; int who; } Built;
 typedef struct { bool on; int sprite; Vec from, to; float width, age, time; } Beam;
 typedef struct { const Group *group; float next, interval; int left; } Timer;
 
@@ -72,6 +76,7 @@ typedef struct {
     float amount;               /* size of the leap's explosion, or seconds between landmines */
     Vec at, goal, leap;
     float goal_wait, wait, other_wait, leaping, health, safe, help, walk;
+    int who;
 } Pet;
 
 typedef struct {
@@ -86,6 +91,27 @@ typedef struct {
 
 typedef struct {
     Run *run;
+    Vec at;
+    bool down;                  /* out until the next wave */
+    float health, safe, walk, regen_wait, steal_wait, still_time;
+    bool faces_left;
+    int harvested, most_health;
+    int shields;                /* hits that will do nothing */
+    float unhurt;               /* seconds since you last took damage */
+    bool has_timed;
+    const Weapon *ember;        /* the burn that makes other burns stronger (Scared Sausage), and by how much */
+    float ember_damage;
+    int moths;                  /* Doc Moths close enough to help */
+    float pet_quick;
+    Held held[MAX_HELD];
+    struct { const Power *power; int copies; } powers[MAX_ACTIVE];
+    int power_count;
+} Player;
+
+typedef struct {
+    Player players[MAX_PLAYERS], *me;       /* me: who is having their turn. Between steps, whose screen this is */
+    int player_count, seat;                 /* seat: whose screen this is */
+    int turn;                               /* who gets the next single material */
     const Pack *pack;
     Noises *noises;
     Phase phase;
@@ -99,23 +125,14 @@ typedef struct {
     Group made[24];             /* groups that endless waves and special Baits add */
     int made_count;
     const Hail *hail;
-    float hail_wait[8], still_time;
+    float hail_wait[8];
     float light;                /* how far you see in the fog, or 0 without fog */
 
-    Vec at;
-    float health, safe, walk, regen_wait, steal_wait;
-    bool faces_left;
-    int harvested, wave_kills, sent_away;    /* sent_away: enemies that left to make room */
-    int most_health;
-    int shields;                /* hits that will do nothing */
-    float unhurt;               /* seconds since you last took damage */
-    bool has_timed, by_structure, by_pet, no_push;
-    const Weapon *ember;        /* the burn that makes other burns stronger (Scared Sausage), and by how much */
-    float ember_damage;
+    int wave_kills, sent_away;  /* sent_away: enemies that left to make room */
+    bool by_structure, by_pet, no_push;
     int looters_sent;
     int chain;                  /* how deep powers are setting each other off */
 
-    Held held[MAX_HELD];
     Enemy enemies[MAX_ENEMIES];
     Bullet bullets[MAX_BULLETS];
     Shot shots[MAX_SHOTS];
@@ -127,21 +144,19 @@ typedef struct {
     Beam beams[8];
     Built built[MAX_BUILT];
     Pet pets[MAX_PETS];
-    int pet_count, moths;       /* moths: Doc Moths close enough to help */
-    float pet_quick;
-    struct { const Power *power; int copies; } powers[MAX_ACTIVE];
-    int power_count;
+    int pet_count;
 } Game;
 
-void game_start(Game *game, Run *run, Noises *noises);
-/* One 60th of a second. stick is the direction to walk, length 0 to 1. */
-void game_step(Game *game, Vec stick);
+/* partner is a second player's run, or NULL to play alone. */
+void game_start(Game *game, Run *run, Run *partner, Noises *noises);
+/* One 60th of a second. sticks has the direction each player walks, length 0 to 1. */
+void game_step(Game *game, const Vec *sticks);
 
 int game_enemy_count(const Game *game);
-Vec game_weapon_spot(const Game *game, int slot);
+Vec game_weapon_spot(const Game *game, const Player *who, int slot);
 /* Where a melee weapon is mid-swing: how far out, and turned how much. */
 typedef struct { Vec at; float turn; bool hurts; } SwingPose;     /* at: from its resting place, forwards and sideways */
-SwingPose game_swing(const Game *game, int slot);
+SwingPose game_swing(const Game *game, const Player *who, int slot);
 Vec game_orbit_spot(const Game *game, const Enemy *enemy, int index);
 
 #endif

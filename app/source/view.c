@@ -227,9 +227,46 @@ static void shop_top(const App *app) {
         hint("A: reroll");
     } else {
         next_wave_top(run, x);
-        if (run_next_wave(run) <= p->wave_count) hint(run->endless ? "A: go    X: endless is on" : app_endless_open(app, run->danger) ? "A: go    X: endless is off" : "A: go");
+        if (app->coop.on && !app->coop.host) hint("A: go");
+        else if (run_next_wave(run) <= p->wave_count) hint(run->endless ? "A: go    X: endless is on" : app_endless_open(app, run->danger) ? "A: go    X: endless is off" : "A: go");
         else hint("A: go");
     }
+}
+
+/* ---- playing together ------------------------------------------------------ */
+
+static void coop_menu_bottom(const App *app) {
+    static const char *const names[] = {"Host a game", "Join a game", "Back"};
+    gfx_text(BOTTOM_W / 2, 6, 0.65f, CENTER, WHITE, "Play together");
+    gfx_text(BOTTOM_W / 2, 32, 0.45f, CENTER, SOFT, "With one other 3DS close by. One of you hosts, the");
+    gfx_text(BOTTOM_W / 2, 47, 0.45f, CENTER, SOFT, "other joins. Both need the same Spud and data.pak.");
+    if (app->lost) gfx_text(BOTTOM_W / 2, 74, 0.46f, CENTER, RED, app->lost);
+    else gfx_text(BOTTOM_W / 2, 74, 0.46f, CENTER, SOFT, "These runs can't be saved and continued later.");
+    for (int i = 0; i < COOP_PLACES; i++) {
+        Box b = app_unlock_box(app, i);
+        frame(b, i == ON_HOST ? GO : i == ON_JOIN ? CARDS[1] : PANEL, app->cursor == i);
+        gfx_text(BOTTOM_W / 2, b.y + 9, 0.6f, CENTER, WHITE, names[i]);
+    }
+}
+
+/* What you're waiting for, or what went wrong. */
+static void coop_message(const App *app) {
+    const Coop *c = &app->coop;
+    const char *title = "Waiting for other player", *line = "", *help = "SELECT: leave";
+    if (app->screen == COOP_LOOK) {
+        title = c->host ? "Waiting for the other 3DS..." : "Looking for the other 3DS...";
+        line = c->host ? "Choose \"Join a game\" on it" : "Choose \"Host a game\" on it";
+        help = "Hold B: stop";
+    } else if (app->screen == COOP_LOST) {
+        title = "Co-op ended";
+        line = app->lost ? app->lost : "";
+        help = app->playing ? "A: finish this run alone    B: menu" : "A: menu";
+    } else if (!app->playing) line = c->host || c->place == READY ? "to choose a character" : "to choose a character and the Danger level";
+    else line = c->place == CHOSEN ? "to finish leveling up" : "to finish shopping";
+    gfx_rect(8, 60, 304, 116, PANEL);
+    gfx_text(BOTTOM_W / 2, 74, 0.62f, CENTER, app->screen == COOP_LOST ? RED : WHITE, title);
+    gfx_text(BOTTOM_W / 2, 104, 0.5f, CENTER, SOFT, line);
+    gfx_text(BOTTOM_W / 2, 148, 0.48f, CENTER, GOLD, help);
 }
 
 /* What you touched during a fight, over the paused game. */
@@ -373,6 +410,7 @@ static void danger_top(const App *app) {
         gfx_text(16, y, 0.5f, LEFT, WHITE, text); y += 20;
     }
     if (d->fog || d->hail) gfx_text(16, y, 0.5f, LEFT, RED, "Some waves have fog, others flying shots");
+    if (app->test) gfx_text(16, 170, 0.5f, LEFT, (Color){90, 170, 255, 255}, app->test == TEST_LATE ? "Two-player test, from wave 17. Nothing is saved" : "Two-player test, from wave 1. Nothing is saved");
     bool open = app_danger_open(app, level), endless = app_endless_open(app, level);
     char name[24];
     if (!open || !endless) {
@@ -400,8 +438,13 @@ void view_top(const App *app) {
     const Pack *p = app->pack;
     char line[96];
     switch (app->screen) {
-        case UNLOCK_SCREEN:
+        case UNLOCK_SCREEN: case COOP_MENU: case COOP_LOOK:
         case MENU: view_menu(p, app->character, app->time); break;
+        case COOP_WAIT:
+        case COOP_LOST:
+            if (app->playing) menu_top(app);
+            else view_menu(p, app->character, app->time);
+            break;
         case COLLECTION: collection_top(app); break;
         case OPTIONS:
             if (app->came_from == FIGHT) view_world(g, app->options.far ? p->far_zoom : 1);
@@ -429,7 +472,7 @@ void view_top(const App *app) {
                 heading(p, c->icon, c->name, -1, 162, 8);       /* characters have no tier */
                 perk_lines(p, &c->perks, "", 162, 46, 0.42f);
                 best_result(app, c->name);
-                hint(app->has_saved ? "A: new run    B: back" : "A: choose    B: back");
+                hint(app->coop.on ? "A: choose    B: leave co-op" : app->has_saved ? "A: new run    B: back" : "A: choose    B: back");
             } else if (c->picks_items) {
                 const Item *item = &p->items[gun];
                 heading(p, item->icon, item->name, item->tier, 162, 8);
@@ -447,11 +490,13 @@ void view_top(const App *app) {
         case FIGHT:
             view_world(g, app->options.far ? p->far_zoom : 1);
             if (app->looking >= 0) looking_top(app);
-            else if (app->paused) banner("Paused", WHITE, "START or A: keep playing    X: options", "B: menu, continue this wave later    SELECT: give up");
+            else if (app->paused) banner("Paused", WHITE, "START or A: keep playing    X: options", app->coop.on ? "SELECT: leave this co-op run" :
+                                         app->unsaved ? "SELECT: give up" : "B: menu, continue this wave later    SELECT: give up");
             else if (g->phase == CLEARED) {
-                snprintf(line, sizeof line, "%d kills, %+d from harvesting", g->wave_kills, g->harvested);
-                banner("Wave complete!", GREEN, line, "");
-            }
+                snprintf(line, sizeof line, "%d kills, %+d from harvesting", g->wave_kills, g->players[g->seat].harvested);
+                banner("Wave complete!", GREEN, line, app->test ? "Take a photo of the bottom screen, then press A" : "");
+            } else if (app->coop.on && app->coop.wait > 0.5f) gfx_text(TOP_W / 2, 120, 0.6f, CENTER, WHITE, "Waiting for other player...");
+            else if (app->coop.on && app->coop.lock.differs) gfx_text(TOP_W / 2, 218, 0.42f, CENTER, GOLD, "The two games differ a bit. Fixed after this wave.");
             break;
         case CRATE_SCREEN:
             menu_top(app);
@@ -578,6 +623,20 @@ static void fight_bottom(const App *app, float fps) {
         snprintf(text, sizeof text, "%d", run->owned[item]);
         gfx_text(b.x + b.w - 3, b.y + 11, 0.38f, RIGHT, WHITE, text);
     }
+    if (app->test) {
+        const Work *w = &app->work;
+        char line[64];
+        gfx_rect(154, 140, 162, 78, INK);
+        gfx_text(160, 142, 0.42f, LEFT, GOLD, "Two-player test");
+        snprintf(line, sizeof line, "Game: %.1f ms, worst %.1f", w->game, w->worst_game);
+        gfx_text(160, 157, 0.4f, LEFT, WHITE, line);
+        snprintf(line, sizeof line, "Drawing: %.1f ms, worst %.1f", w->drawing, w->worst_drawing);
+        gfx_text(160, 172, 0.4f, LEFT, WHITE, line);
+        snprintf(line, sizeof line, "Slow frames: %d of %d", w->slow, w->frames);
+        gfx_text(160, 187, 0.4f, LEFT, w->slow * 50 > w->frames ? RED : GREEN, line);
+        snprintf(line, sizeof line, "Enemies now: %d", game_enemy_count(&app->game));
+        gfx_text(160, 202, 0.4f, LEFT, WHITE, line);
+    }
     gfx_text(162, 221, 0.4f, LEFT, SOFT, "START: pause");
     snprintf(text, sizeof text, "%d FPS", (int)(fps + 0.5f));
     gfx_text(310, 221, 0.4f, RIGHT, SOFT, text);
@@ -625,11 +684,11 @@ static void padlock(float x, float y, bool open, Color c) {
 }
 
 static void menu_bottom(const App *app) {
-    static const char *const names[] = {"Start", "Collection", "Options", "Exit"};
+    static const char *const names[] = {"Start", "Co-op", "Collection", "Options", "Exit"};
     for (int i = 0; i < ON_UNLOCK; i++) {
         Box b = app_menu_box(app, i);
         frame(b, i ? PANEL : GO, app->cursor == i);
-        gfx_text(BOTTOM_W / 2, b.y + 11, 0.75f, CENTER, WHITE, names[i]);
+        gfx_text(BOTTOM_W / 2, b.y + 9, 0.7f, CENTER, WHITE, names[i]);
     }
     Box b = app_menu_box(app, ON_UNLOCK);
     frame(b, PANEL, app->cursor == ON_UNLOCK);
@@ -688,13 +747,15 @@ void view_bottom(const App *app, float fps) {
     switch (app->screen) {
         case MENU: menu_bottom(app); break;
         case UNLOCK_SCREEN: unlock_bottom(app); break;
+        case COOP_MENU: coop_menu_bottom(app); break;
+        case COOP_LOOK: case COOP_WAIT: case COOP_LOST: coop_message(app); break;
         case COLLECTION: collection_bottom(app); break;
         case OPTIONS: options_bottom(app); break;
         case TITLE:
-            if (app->has_saved) {
+            if (app->has_saved && !app->coop.on) {
                 gfx_rect(4, 2, 312, 22, (Color){44, 110, 60, 255});
                 snprintf(text, sizeof text, "X: continue with %s, wave %d", p->characters[app->saved.run.character].name, app->saved.run.wave + (app->saved.screen != FIGHT));
-            } else snprintf(text, sizeof text, "Choose a character");
+            } else snprintf(text, sizeof text, app->coop.on ? "Connected! Choose a character" : "Choose a character");
             gfx_text(BOTTOM_W / 2, 5, 0.52f, CENTER, WHITE, text);
             for (int i = 0; i < p->character_count; i++) {
                 Box b = app_face_box(app, i);

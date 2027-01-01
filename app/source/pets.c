@@ -11,6 +11,7 @@ void pets_add(Game *g, const Perks *from, const Power *power, int count) {
     for (int n = 0; n < count && g->pet_count < MAX_PETS; n++) {
         Pet *p = &g->pets[g->pet_count++];
         *p = (Pet){0};
+        p->who = (int)(g->me - g->players);
         p->on = true;
         p->type = (PetType)power->of;
         p->arms = power->weapon >= 0 ? &g->pack->weapons[power->weapon] : NULL;
@@ -20,7 +21,7 @@ void pets_add(Game *g, const Perks *from, const Power *power, int count) {
             p->other = &g->pack->weapons[other->weapon];
             p->amount = other->amount;
         }
-        p->at = p->goal = keep_inside(g, add(g->at, times(along(luck(g) * 2 * PI), 90)), 40);
+        p->at = p->goal = keep_inside(g, add(g->me->at, times(along(luck(g) * 2 * PI), 90)), 40);
         p->health = facts(g, p)->health;
         p->other_wait = p->type == BOT_O_MINE ? p->amount : p->other ? p->other->cooldown / 60 : 0;
         p->walk = luck(g) * 6;
@@ -31,7 +32,7 @@ void pets_add(Game *g, const Perks *from, const Power *power, int count) {
 
 static void go(Game *g, Pet *p, Vec to, float stop) {
     Vec way = sub(to, p->at);
-    float far = length(way), step = facts(g, p)->speed * g->pet_quick * STEP;
+    float far = length(way), step = facts(g, p)->speed * g->me->pet_quick * STEP;
     if (far <= stop) return;
     if (step > far) step = far;
     p->at = keep_inside(g, add(p->at, times(way, step / far)), 24);
@@ -49,7 +50,7 @@ static void stroll(Game *g, Pet *p) {
 }
 
 static void circle(Game *g, Pet *p, int index, float radius, float turn) {
-    p->at = add(add(g->at, g->pack->player_center), times(along(g->time * turn + (float)index * 2.1f), radius));
+    p->at = add(add(g->me->at, g->pack->player_center), times(along(g->time * turn + (float)index * 2.1f), radius));
     p->walk += STEP * 6;
 }
 
@@ -84,7 +85,7 @@ static Enemy *toughest(Game *g, const Pet *p, float reach, float least) {
 
 /* ---- attacking ------------------------------------------------------------------ */
 
-static bool crits(Game *g, const Weapon *w) { return luck(g) < run_weapon_crit(g->run, w); }
+static bool crits(Game *g, const Weapon *w) { return luck(g) < run_weapon_crit(g->me->run, w); }
 
 static void bite(Game *g, Pet *p) {
     const Weapon *w = p->arms;
@@ -94,20 +95,20 @@ static void bite(Game *g, Pet *p) {
         if (!targetable(e) || g->pack->kinds[e->kind].is_tree > 0) continue;
         if (!within(hurt_spot(g->pack, e), middle(p), facts(g, p)->hit + g->pack->kinds[e->kind].hurt.radius)) continue;
         bool crit = crits(g, w);
-        hit_enemy(g, e, (Blow){w, -1, run_pet_damage(g->run, w, SHOT) * (crit ? w->crit_damage : 1), crit, false, false, {0, 0}, false, true});
+        hit_enemy(g, e, (Blow){w, -1, run_pet_damage(g->me->run, w, SHOT) * (crit ? w->crit_damage : 1), crit, false, false, {0, 0}, false, true});
         p->wait = w->cooldown / 60;
     }
 }
 
 static void shoot(Game *g, Pet *p, const Weapon *w, float angle, bool structure) {
-    bool crit = (!structure || g->run->stats[STRUCTURE_CRITS] > 0) && crits(g, w);
-    Bullet *b = add_bullet(g, w, middle(p), angle, run_pet_damage(g->run, w, structure ? STRUCTURE : SHOT) * (crit ? w->crit_damage : 1), crit);
+    bool crit = (!structure || g->me->run->stats[STRUCTURE_CRITS] > 0) && crits(g, w);
+    Bullet *b = add_bullet(g, w, middle(p), angle, run_pet_damage(g->me->run, w, structure ? STRUCTURE : SHOT) * (crit ? w->crit_damage : 1), crit);
     if (!b) return;
     b->structure = structure;
     b->pet = !structure;
-    b->pierce += (int)g->run->stats[PIERCING];
-    b->bounce += (int)g->run->stats[BOUNCE];
-    if (p->type == CATLING_GUN) b->left = fmaxf(100, b->left + g->run->stats[RANGE]);
+    b->pierce += (int)g->me->run->stats[PIERCING];
+    b->bounce += (int)g->me->run->stats[BOUNCE];
+    if (p->type == CATLING_GUN) b->left = fmaxf(100, b->left + g->me->run->stats[RANGE]);
     if (w->sound_count) noise_add(g->noises, w->sounds[0], w->loudness * 0.6f);
 }
 
@@ -117,8 +118,8 @@ static void shoot_nearest(Game *g, Pet *p, float reach, bool structure, float se
     if (!e) return;
     Vec to = sub(hurt_spot(g->pack, e), middle(p));
     p->faces_left = to.x < 0;
-    float more = fmaxf(0, g->run->stats[PROJECTILES]) * 0.1f;
-    for (int n = 0; n < 1 + (int)g->run->stats[PROJECTILES] || n == 0; n++) shoot(g, p, p->arms, atan2f(to.y, to.x) + between(g, -more, more), structure);
+    float more = fmaxf(0, g->me->run->stats[PROJECTILES]) * 0.1f;
+    for (int n = 0; n < 1 + (int)g->me->run->stats[PROJECTILES] || n == 0; n++) shoot(g, p, p->arms, atan2f(to.y, to.x) + between(g, -more, more), structure);
     p->wait = seconds;
 }
 
@@ -130,7 +131,7 @@ static bool leap(Game *g, Pet *p) {
         p->leaping -= STEP;
         if (p->leaping > 0) return true;
         bool crit = crits(g, p->other);
-        add_blast(g, p->at, p->amount, run_pet_damage(g->run, p->other, BLAST) * (crit ? p->other->crit_damage : 1), crit, 0);
+        add_blast(g, p->at, p->amount, run_pet_damage(g->me->run, p->other, BLAST) * (crit ? p->other->crit_damage : 1), crit, 0);
         p->other_wait = p->other->cooldown / 60;
         return true;
     }
@@ -149,7 +150,7 @@ static void hunt(Game *g, Pet *p) {
     if (p->type == BONK_DOG && leap(g, p)) { bite(g, p); return; }
     Enemy *e = prey(g, p, facts(g, p)->sees);
     if (e) go(g, p, e->at, 6);
-    else go(g, p, g->at, 110);
+    else go(g, p, g->me->at, 110);
     bite(g, p);
     if (p->type != BLAZEMANDER || !p->other || p->other_wait > 0) return;
     float start = luck(g) * 2 * PI;
@@ -158,7 +159,7 @@ static void hunt(Game *g, Pet *p) {
 }
 
 static bool has_company(const Game *g, const Pet *p, float reach) {
-    if (within(p->at, g->at, reach)) return true;
+    for (int i = 0; i < g->player_count; i++) if (!g->players[i].down && within(p->at, g->players[i].at, reach)) return true;
     for (int i = 0; i < g->pet_count; i++) {
         const Pet *o = &g->pets[i];
         if (o == p || o->type == CATLING_GUN || o->type == JELLYSHIELD || o->type == WANDERING_BOT) continue;
@@ -185,7 +186,7 @@ static void gather(Game *g, Pet *p) {
         float far = length(sub(d->at, p->at));
         if (far < 60) {
             d->on = false;
-            take_material(g, d->value, luck(g) < k->doubles || luck(g) * 100 < g->run->stats[DOUBLE_CHANCE]);
+            take_material(g, d->value, luck(g) < k->doubles || luck(g) * 100 < g->me->run->stats[DOUBLE_CHANCE]);
         } else if (!tree && far < near) { near = far; loot = d; }
     }
     if (tree) {
@@ -195,13 +196,13 @@ static void gather(Game *g, Pet *p) {
             p->wait = 5 * STEP;
         }
     } else if (loot) go(g, p, loot->at, 4);
-    else go(g, p, g->at, 110);
+    else go(g, p, g->me->at, 110);
 }
 
 static void be_goat(Game *g, Pet *p) {
     const PetKind *k = facts(g, p);
     if (!p->down) { stroll(g, p); return; }
-    if (within(p->at, g->at, k->zone)) p->help += STEP;      /* what you did so far stays when you walk off */
+    if (within(p->at, closest(g, p->at)->at, k->zone)) p->help += STEP;      /* what you did so far stays when you walk off */
     if (p->help < k->revive) return;
     p->down = false;
     p->help = 0;
@@ -219,10 +220,11 @@ static void slow_near(Game *g, const Pet *p) {
 }
 
 void pets_run(Game *g) {
-    g->moths = 0;
+    for (int i = 0; i < g->player_count; i++) g->players[i].moths = 0;
     for (int i = 0; i < g->pet_count; i++) {
         Pet *p = &g->pets[i];
         const PetKind *k = facts(g, p);
+        g->me = &g->players[p->who];
         p->wait = cool(p->wait);
         p->other_wait = cool(p->other_wait);
         p->safe = cool(p->safe);
@@ -233,25 +235,26 @@ void pets_run(Game *g) {
                 shoot_nearest(g, p, k->sees, false, p->arms->cooldown / 60 * (has_company(g, p, k->zone) ? k->hurry : 1));
                 break;
             case BOT_O_MINE:
-                go(g, p, g->at, 100);
+                go(g, p, g->me->at, 100);
                 shoot_nearest(g, p, k->sees, true, structure_seconds(g, p->arms));
                 if (p->other && p->other_wait <= 0) { build(g, DO_MINE, p->other, p->at); p->other_wait = fmaxf(1, p->amount); }
                 break;
-            case DOC_MOTH: stroll(g, p); g->moths += within(p->at, g->at, k->zone); break;
+            case DOC_MOTH: stroll(g, p); EACH_PLAYER(g) g->me->moths += within(p->at, g->me->at, k->zone); break;
             case LOOTWORM: gather(g, p); break;
             case SCAPEGOAT: be_goat(g, p); break;
             case JELLYSHIELD: circle(g, p, i, k->zone, 1); break;
             case WANDERING_BOT: circle(g, p, i, k->zone, 0.35f); slow_near(g, p); break;
             default: break;
         }
-        if (g->phase != FIGHTING) return;
+        if (g->phase != FIGHTING) break;
     }
+    g->me = g->players;
 }
 
 /* ---- what enemies do to them --------------------------------------------------------- */
 
-Vec pets_bait(const Game *g, Vec from) {
-    Vec best = g->at;
+Vec pets_bait(Game *g, Vec from) {
+    Vec best = closest(g, from)->at;
     float near = length(sub(best, from));
     for (int i = 0; i < g->pet_count; i++) {
         const Pet *p = &g->pets[i];

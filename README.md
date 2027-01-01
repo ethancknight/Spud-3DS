@@ -77,10 +77,24 @@ close it again. Your challenges are kept either way, in `unlocked.sav` on the SD
 card. Wins from before this was added count too. The same menu can erase your
 wins, challenges and saved run to start over.
 
+## Co-op
+
+Two 3DS systems close to each other can play a run together, without a router or
+the internet. Both need the same Spud and `data.pak`. Choose **Co-op** on the start
+screen, then **Host a game** on one and **Join a game** on the other.
+
+You each pick a character, and the host picks the Danger level. Enemies are
+stronger and there are more of them. You share materials and XP, but shop and level
+up on your own, and the next part starts once you're both done. If you go down,
+you're back in the next wave. If you both go down, the run is over.
+
+A co-op run can't be saved, but wins and challenges count. If the connection ends,
+you can finish the run alone. An old 3DS always uses low resolution in co-op.
+
 ## What isn't in
 
 - The paid DLC content
-- Co-op
+- Co-op with more than two players
 
 Numbers come from your files, including hit sizes, attack timing and the size of
 explosions.
@@ -108,6 +122,10 @@ explosions.
 - `app/source/game.c`: the fighting
 - `app/source/pets.c`: the pets
 - `app/source/powers.c`: explosions, burning, turrets and other special effects
+- `app/source/coop.c`: keeps two systems on the same wave and swaps what you bought
+- `app/source/lockstep.c`: swaps what both players press during a fight
+- `app/source/link.c`: the wireless connection (3DS only)
+- `app/source/helper.c`: a computer player for the two-player test
 - `app/source/app.c`: which screen comes next, buttons and touch
 - `app/source/view.c`, `view_world.c`: what goes on each screen
 - `app/source/save.c`: the saved run and your best results
@@ -115,3 +133,5 @@ explosions.
 - `app/source/minimp3.h`: reads MP3 files. Public domain, from
   https://github.com/lieff/minimp3
 - `tests.py`: self-checks with made-up data (`python3 tests.py`)
+- `wireless-test/`: a separate small program that checks if two 3DS systems could
+  play together (`bash wireless-test/build.sh`)

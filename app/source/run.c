@@ -927,3 +927,15 @@ void run_start(Run *r, const Pack *p, int character, const int *weapons, int cou
     for (int i = 0; i < c->item_count; i++) take_item(r, c->items[i]);
     run_refresh(r);
 }
+
+void run_join(Run *r, const Run *first) {
+    r->wave = first->wave;
+    r->danger = first->danger;
+    r->endless = first->endless;
+    r->plan = first->plan;
+    r->fog = first->fog;
+    r->hail = first->hail;
+    memcpy(r->special, first->special, sizeof r->special);
+    memcpy(r->horde, first->horde, sizeof r->horde);
+    memcpy(r->elites, first->elites, sizeof r->elites);
+}
