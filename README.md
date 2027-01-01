@@ -3,7 +3,8 @@ HEAVILY AI ASSISTED.
 ## PATCH NOTES
 * 1.0 - All base game content. Single player only. No progression.
 * 1.1 - Added progression / achievements / unlocking items, characters, weapons.
-* 1.2 - Added local co-op between 2 DS in close proximity. No internet required.
+* 1.2 - Added local co-op between 2 DS in close proximity. No internet required. Both
+  players must be on the same version.
 
 # Brotato to 3DS converter
 
